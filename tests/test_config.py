@@ -1,0 +1,222 @@
+"""C-*: configuration -- environment, the JSON config file, path defaults, the
+fail-open/fail-closed switches of both gates, and hostile hook payloads.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import json  # noqa: E402
+import os  # noqa: E402
+import unittest  # noqa: E402
+
+import _harness as H  # noqa: E402
+
+
+class Config(H.GateTestCase):
+    def write_config(self, path, data, mode=0o600):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.chmod(path, mode)
+        return path
+
+    def user_config(self, data, mode=0o600):
+        return self.write_config(
+            os.path.join(self.home, ".claude", "validation-gate", "config.json"), data, mode)
+
+    def admin_config(self, data, mode=0o644):
+        return self.write_config(os.path.join(self.gov, "validation-gate.json"), data, mode)
+
+    # --- where things land ---------------------------------------------------------
+
+    def test_C_01(self):
+        """Default state dir is ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate, 0700."""
+        srv = self.ollama("FAIL")
+        self.run_main(H.PROSE, srv.url, sid="c01")
+        d = H.verdict_dir(self.home, "completion")
+        self.assertEqual(len(H.verdict_files(self.home, "completion")), 1)
+        self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        self.assertIn("Verdict=FAIL", self.log())
+
+    def test_C_02(self):
+        """A user config file moves the state dir (works with no env at all)."""
+        target = os.path.join(self.home, "elsewhere")
+        self.user_config({"VALIDATION_GATE_STATE_DIR": target})
+        srv = self.ollama("FAIL")
+        self.run_main(H.PROSE, srv.url, sid="c02")
+        self.assertEqual(len(os.listdir(os.path.join(target, "completion"))), 1)
+        self.assertTrue(os.path.isfile(os.path.join(target, "completion_gate.log")))
+        self.assertFalse(os.path.exists(H.verdict_dir(self.home, "completion")))
+
+    def test_C_03(self):
+        """CLAUDE_CONFIG_DIR relocates the default state dir and the user config file."""
+        cdir = os.path.join(self.home, "alt-claude")
+        self.write_config(os.path.join(cdir, "validation-gate", "config.json"),
+                          {"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        run = self.run_main(H.PROSE, H.free_port_url(), sid="c03",
+                            env_extra={"CLAUDE_CONFIG_DIR": cdir})
+        self.assertEqual(run.decision, "pass")
+        self.assertEqual(len(os.listdir(os.path.join(cdir, "validation-gate", "completion"))), 1)
+
+    # --- precedence -----------------------------------------------------------------
+
+    def test_C_04(self):
+        """Config file value applies; the environment overrides it."""
+        self.user_config({"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        a = self.run_main(H.PROSE, H.free_port_url(), sid="c04-a")
+        self.assertEqual(a.decision, "pass")
+        b = self.run_main(H.PROSE, H.free_port_url(), sid="c04-b",
+                          env_extra={"COMPLETION_GATE_FAIL_CLOSED": "1"})
+        self.assertEqual(b.decision, "block")
+
+    def test_C_05(self):
+        """An admin config next to the gate wins over the user's file (first found only)."""
+        self.admin_config({"COMPLETION_GATE_FAIL_CLOSED": "1"})
+        self.user_config({"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        run = self.run_main(H.PROSE, H.free_port_url(), sid="c05")
+        self.assertEqual(run.decision, "block")
+
+    def test_C_06(self):
+        """$VALIDATION_GATE_CONFIG names the file; a missing one is logged, defaults apply."""
+        path = self.write_config(os.path.join(self.home, "cfg", "vg.json"),
+                                 {"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        a = self.run_main(H.PROSE, H.free_port_url(), sid="c06-a",
+                          env_extra={"VALIDATION_GATE_CONFIG": path})
+        self.assertEqual(a.decision, "pass")
+        missing = os.path.join(self.home, "cfg", "absent.json")
+        b = self.run_main(H.PROSE, H.free_port_url(), sid="c06-b",
+                          env_extra={"VALIDATION_GATE_CONFIG": missing})
+        self.assertEqual(b.decision, "block")
+        self.assertIn("config file %s ignored: not found" % missing, self.log())
+
+    def test_C_07(self):
+        """A group/world-writable config file is refused, logged, and NOT applied."""
+        self.user_config({"COMPLETION_GATE_FAIL_CLOSED": "0"}, mode=0o666)
+        run = self.run_main(H.PROSE, H.free_port_url(), sid="c07")
+        self.assertEqual(run.decision, "block")
+        self.assertIn("ignored: group- or world-writable", self.log())
+
+    def test_C_08(self):
+        """Invalid JSON and non-object JSON are refused and logged."""
+        path = os.path.join(self.home, ".claude", "validation-gate", "config.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        for text, why in (("{not json", "not valid JSON"), ("[1, 2]", "not a JSON object")):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.chmod(path, 0o600)
+            run = self.run_main(H.PROSE, H.free_port_url(), sid="c08")
+            self.assertEqual(run.decision, "block")
+            self.assertIn("ignored: " + why, self.log())
+
+    def test_C_09(self):
+        """JSON booleans and numbers are accepted as values."""
+        self.user_config({"COMPLETION_GATE_FAIL_CLOSED": False, "OLLAMA_VERIFIER_TIMEOUT_S": 2})
+        run = self.run_main(H.PROSE, self.ollama("stall").url, sid="c09")
+        self.assertEqual(run.decision, "pass")
+        v = H.latest_verdict(self.home, "completion")["verdict"]
+        self.assertEqual(v["reason"], "Ollama (%s) timed out after 2s" % H.DEFAULT_MODEL)
+
+    # --- the 0.1.x name for fail-closed -------------------------------------------------
+
+    def test_C_10(self):
+        a = self.run_main(H.PROSE, H.free_port_url(), sid="c10-a",
+                          env_extra={"VALIDATION_GATE_STRICT": "0"})
+        self.assertEqual(a.decision, "pass")
+        b = self.run_main(H.PROSE, H.free_port_url(), sid="c10-b",
+                          env_extra={"VALIDATION_GATE_STRICT": "0",
+                                     "COMPLETION_GATE_FAIL_CLOSED": "1"})
+        self.assertEqual(b.decision, "block")
+
+    # --- models ---------------------------------------------------------------------------
+
+    def test_C_11(self):
+        """Default model is the small one; the subagent gate follows OLLAMA_VERIFIER_MODEL
+        unless SUBAGENT_GATE_MODEL is set."""
+        srv = self.ollama("FAIL")
+        a = self.run_main(H.PROSE, srv.url, sid="c11-a")
+        self.assertIn("Verifier (%s) verdict: FAIL" % H.DEFAULT_MODEL, a.out["reason"])
+        b = self.run_sub(H.PROSE, srv.url, sid="c11-b",
+                         env_extra={"OLLAMA_VERIFIER_MODEL": "big-model:1"})
+        self.assertIn("Verifier (big-model:1) verdict: FAIL", b.out["reason"])
+        c = self.run_sub(H.PROSE, srv.url, sid="c11-c",
+                         env_extra={"OLLAMA_VERIFIER_MODEL": "big-model:1",
+                                    "SUBAGENT_GATE_MODEL": "sub-model:2"})
+        self.assertIn("Verifier (sub-model:2) verdict: FAIL", c.out["reason"])
+
+    # --- subagent fail-closed ----------------------------------------------------------------
+
+    def test_C_12(self):
+        url = H.free_port_url()
+        a = self.run_sub(H.PROSE, url, sid="c12-a")
+        self.assertEqual(a.decision, "pass")
+        b = self.run_sub(H.PROSE, url, sid="c12-b", env_extra={"SUBAGENT_GATE_FAIL_CLOSED": "1"})
+        self.assertEqual(b.decision, "block")
+        self.assertIn("SUBAGENT COMPLETION GATE could not verify this report", b.out["reason"])
+        self.assertIn("Verifier unavailable — failing CLOSED", self.log("subagent_gate.log"))
+
+    def test_C_13(self):
+        """The watchdog honours SUBAGENT_GATE_FAIL_CLOSED too."""
+        srv = self.ollama("trickle")
+        code = self.gate_code("subagent_completion_gate", "g.SUBAGENT_HOOK_BOUND_S = 2; g.main()")
+        a = self.run_sub(H.PROSE, srv.url, sid="c13-a", code=code)
+        self.assertEqual(a.decision, "pass")
+        # _WATCHDOG_OUT is decided at import from the setting, so the bound patch still applies.
+        b = self.run_sub(H.PROSE, srv.url, sid="c13-b", code=code,
+                         env_extra={"SUBAGENT_GATE_FAIL_CLOSED": "1"})
+        self.assertEqual(b.decision, "block")
+        self.assertIn("watchdog bound", b.out["reason"])
+        self.assertIn("failing CLOSED (block)", self.log("subagent_gate.log"))
+
+    def test_C_14(self):
+        """Subagent kill switch and skip list work from the config file."""
+        srv = self.ollama("FAIL")
+        self.user_config({"SUBAGENT_GATE_SKIP_TYPES": "Explore, general-purpose"})
+        a = self.run_sub(H.PROSE, srv.url, sid="c14-a")
+        self.assertEqual(a.decision, "pass")
+        self.user_config({"SUBAGENT_GATE_DISABLED": "1"})
+        b = self.run_sub(H.PROSE, srv.url, sid="c14-b")
+        self.assertEqual(b.decision, "pass")
+        self.assertEqual(srv.count, 0)
+
+    # --- hostile payloads (0.1.x fix ec02433, defensive input) ---------------------------------
+
+    def test_C_15(self):
+        """Valid JSON that is not an object: rc 0 and {} from both gates, no traceback."""
+        for gate in (H.MAIN_GATE, H.SUB_GATE):
+            for payload in ([1, 2, 3], "done", 42, None):
+                argv = H.wrap_ancestry(self.home, "plain", H.gate_cmd(self.home, self.gov, gate))
+                rc, out, err, _ = H.run_process(argv, self.env(H.free_port_url()), self.home,
+                                                json.dumps(payload))
+                self.assertEqual(rc, 0, "%s %r: %s" % (gate, payload, err[-300:]))
+                self.assertEqual(out.strip(), "{}", "%s %r" % (gate, payload))
+                self.assertNotIn("Traceback", err)
+
+    def test_C_16(self):
+        """Wrong-typed fields are coerced: a non-string session id is still judged."""
+        srv = self.ollama("FAIL")
+        tp = self.transcript("c16")
+        for gate, payload in (
+                (H.MAIN_GATE, {"session_id": 12345, "transcript_path": tp,
+                               "last_assistant_message": H.PROSE}),
+                (H.SUB_GATE, {"session_id": ["x"], "agent_type": 7, "agent_id": None,
+                              "agent_transcript_path": {"a": 1},
+                              "last_assistant_message": H.PROSE})):
+            run = H.run_gate(self.home, self.gov, gate, payload, self.env(srv.url), ancestry="plain")
+            self.assertEqual(run.decision, "block", gate)
+            self.assertNotIn("Traceback", run.stderr)
+        self.assertEqual(srv.count, 2)
+        names = os.listdir(H.verdict_dir(self.home, "completion"))
+        self.assertTrue(names[0].endswith("_unknown.json"), names)
+
+    def test_C_17(self):
+        """Non-string last_assistant_message: nothing to judge, pass."""
+        srv = self.ollama("FAIL")
+        run = H.run_gate(self.home, self.gov, H.MAIN_GATE,
+                         {"session_id": "c17", "last_assistant_message": ["done"]},
+                         self.env(srv.url), ancestry="plain")
+        self.assertEqual(run.decision, "pass")
+        self.assertEqual(srv.count, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

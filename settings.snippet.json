@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /absolute/path/to/bulletproof-validation-gate/completion_claim_gate.py",
+            "timeout": 90
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /absolute/path/to/bulletproof-validation-gate/subagent_completion_gate.py",
+            "timeout": 330
+          }
+        ]
+      }
+    ]
+  }
+}

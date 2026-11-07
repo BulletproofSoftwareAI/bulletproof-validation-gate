@@ -1,0 +1,64 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-05T00:00:00Z",
+    "authors": [
+      {
+        "name": "bulletproofsoftware-ai"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:generic/bulletproof-validation-gate",
+      "name": "bulletproof-validation-gate",
+      "version": "0.3.10",
+      "description": "Claude Code Stop and SubagentStop hooks that adversarially verify completion claims via a selectable judge (local Ollama, the claude CLI, or an opt-in API).",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bulletproofsoftware-ai/bulletproof-validation-gate"
+        }
+      ],
+      "properties": [
+        {
+          "name": "language",
+          "value": "python"
+        },
+        {
+          "name": "python:minimum-version",
+          "value": "3.9"
+        },
+        {
+          "name": "dependencies:third-party-runtime",
+          "value": "0"
+        },
+        {
+          "name": "dependencies:third-party-dev",
+          "value": "0"
+        }
+      ]
+    }
+  },
+  "components": [],
+  "dependencies": [
+    {
+      "ref": "pkg:generic/bulletproof-validation-gate",
+      "dependsOn": []
+    }
+  ],
+  "properties": [
+    {
+      "name": "sbom:note",
+      "value": "This project has NO third-party dependencies. completion_claim_gate.py, subagent_completion_gate.py and stop_chain.py import only the Python standard library (__future__, contextlib, ctypes, datetime, errno, fcntl, hashlib, json, os, pathlib, pwd, re, secrets, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, time, unicodedata, urllib.error, urllib.parse, urllib.request), plus two optional sibling modules (emit, gates) imported in a try from a hardened install's _vendor/harness/ directory, which a plain plugin install does not ship. There is no requirements.txt, pyproject.toml, or lockfile. The 'components' array is intentionally empty because the standard library is bundled with the CPython runtime and is not a distributable dependency. Runtime dependency: the CPython interpreter (>= 3.9) plus one judge backend (a local Ollama endpoint, the claude CLI, or an opt-in API), each an external service or program, not a Python package."
+    }
+  ]
+}

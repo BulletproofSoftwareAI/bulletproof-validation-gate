@@ -1,0 +1,29 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+permissions:
+  contents: read
+jobs:
+  ci:
+    # The suite runs on macOS: the machine-JSON skip uses macOS process APIs, and the
+    # connect-timeout tests need 127.0.0.2 to be a black hole (true on stock macOS).
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Syntax check (compile all Python)
+        run: python -m compileall -q $(git ls-files '*.py')
+      - name: Manifests parse
+        run: |
+          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json hooks/hooks.json \
+                   settings.snippet.json config.example.json; do
+            python -m json.tool "$f" > /dev/null || { echo "::error::$f is not valid JSON"; exit 1; }
+          done
+      - name: Smoke test (hook scripts, fake verifier)
+        run: bash tests/test_gate.sh
+      - name: Unit and integration tests (hermetic; no Ollama, no network)
+        run: python -m unittest discover -s tests -v

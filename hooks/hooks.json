@@ -1,0 +1,27 @@
+{
+  "description": "bulletproof-validation-gate: adversarially verify completion claims (main session and subagents) with a judge model (local Ollama, the claude CLI or an opt-in API). Timeouts are in SECONDS.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/completion_claim_gate.py\"",
+            "timeout": 90
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/subagent_completion_gate.py\"",
+            "timeout": 330
+          }
+        ]
+      }
+    ]
+  }
+}
