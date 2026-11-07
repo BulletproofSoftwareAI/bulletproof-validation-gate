@@ -25,7 +25,7 @@
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/bulletproofsoftware-ai/bulletproof-validation-gate"
+          "url": "https://github.com/BulletproofSoftwareAI/bulletproof-validation-gate"
         }
       ],
       "properties": [

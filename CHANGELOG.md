@@ -413,7 +413,7 @@ replace the 0.1.x single-file snapshot. This is a large behaviour change; read *
 - **Claude Code plugin packaging**: `.claude-plugin/plugin.json`, a single-plugin
   `.claude-plugin/marketplace.json`, and `hooks/hooks.json` registering both hooks with
   `${CLAUDE_PLUGIN_ROOT}` paths. Install with
-  `/plugin marketplace add bulletproofsoftware-ai/bulletproof-validation-gate` then
+  `/plugin marketplace add BulletproofSoftwareAI/bulletproof-validation-gate` then
   `/plugin install validation-gate@bulletproof-validation-gate`; updates arrive with
   `/plugin update`.
 - **`SubagentStop` gate** (`subagent_completion_gate.py`): judges a subagent's final

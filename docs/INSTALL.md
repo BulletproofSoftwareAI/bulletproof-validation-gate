@@ -40,7 +40,7 @@ See the README's [Choosing a verifier model](../README.md#choosing-a-verifier-mo
 ## 2a. Install as a Claude Code plugin (recommended)
 
 ```
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-validation-gate
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-validation-gate
 /plugin install validation-gate@bulletproof-validation-gate
 ```
 
@@ -60,7 +60,7 @@ Do not edit files inside the plugin's install directory: updates replace it.
 ## 2b. Manual install (no plugin system, or managed settings)
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-validation-gate.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-validation-gate.git
 cd bulletproof-validation-gate
 ./install.sh        # prints the hook snippet with absolute paths filled in
 ```

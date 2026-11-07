@@ -67,13 +67,13 @@ skip for pure machine-JSON output of genuine `claude -p` runs (macOS only).
    and a small model (`haiku`).
 2. Add the marketplace and install the plugin:
    ```
-   /plugin marketplace add bulletproofsoftware-ai/bulletproof-validation-gate
+   /plugin marketplace add BulletproofSoftwareAI/bulletproof-validation-gate
    /plugin install validation-gate@bulletproof-validation-gate
    ```
    or in one step from a shell (the `--marketplace` option of `claude plugin install`,
    present in Claude Code 2.1.318; the earliest version that has it was not checked):
    ```
-   claude plugin install validation-gate --marketplace bulletproofsoftware-ai/bulletproof-validation-gate
+   claude plugin install validation-gate --marketplace BulletproofSoftwareAI/bulletproof-validation-gate
    ```
 3. To use the recommended model, put this in `~/.claude/validation-gate/config.json`
    (file mode 0600 or 0644):
