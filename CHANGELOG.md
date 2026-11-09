@@ -5,6 +5,40 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
+## Unreleased
+
+Two fixes from the 2026-11-10 security review. The version is not bumped yet.
+
+### Fixed
+- **A claim after the first 8,000 characters is now judged.** Both gates sent the judge
+  only `claim[:8000]`, while the prefilter matched the whole message, so a long message
+  ending in "everything is fixed and verified" was judged on a prefix with no claim in
+  it and passed. The judge now gets the head, the tail and a window around completion
+  language (`claim_excerpt`, at most about 8,000 characters), with a marker
+  `[... N characters omitted by the gate ...]` wherever text is left out. Transcript
+  entries are cut the same way (`entry_excerpt`: head and tail, not the head alone).
+- **A judge-directory marker written by the judged session no longer passes.** The
+  marker's pid had to be any ancestor of the hook, and the claude process is one, so a
+  session could create `<tmp>/vg-judge-x/.vg-judge-marker` naming its parent and skip
+  both gates without a log line. The pid must now also be a running gate (a gate script
+  on its command line, read from the kernel), unreadable ancestry or command line means
+  "judge", and the marker nonce is handed to the judge in `VALIDATION_GATE_JUDGE_NONCE`
+  and compared when it arrives.
+
+### Changed behaviour
+- On a platform where process ancestry or command lines cannot be read (neither macOS
+  nor a Linux `/proc`), the judge-directory guard is off; only `VALIDATION_GATE_IN_JUDGE`
+  stops recursion there, so an `env -i` hook launcher needs to forward it.
+- A gate started through a wrapper that keeps running as its parent and does not have
+  `completion_claim_gate.py` or `subagent_completion_gate.py` among its first 11
+  arguments is not recognised as the starting gate.
+
+### Tests
+- J-49c now asserts the forged marker is judged; J-49e (nonce, unreadable ancestry,
+  non-gate ancestor), J-49f (`_pid_is_gate`), J-70..J-72 (long claim reaches the judge in
+  both gates, excerpt bounds, transcript entry tail). J-44/J-44b still prove a genuine
+  judge session passes through under `env -i`.
+
 ## 0.3.10 — 2026-11-06
 
 Tests from a re-verification of 0.3.9; the code is unchanged.

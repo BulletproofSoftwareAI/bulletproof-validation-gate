@@ -84,6 +84,22 @@ if str(GOV_DIR) not in sys.path:
 # Importing is side-effect-safe: the module only defines constants and mkdir's
 # its own verdict directory at import time.
 try:
+    from completion_claim_gate import claim_excerpt, entry_excerpt
+except Exception:  # pragma: no cover - defensive; never wedge the subagent
+    def claim_excerpt(claim, budget=8000, pattern=None):  # type: ignore[misc]
+        if len(claim) <= budget:
+            return claim
+        half = budget // 2
+        return (claim[:half] + "\n[... %d characters omitted by the gate ...]\n"
+                % (len(claim) - 2 * half) + claim[-half:])
+
+    def entry_excerpt(text, budget=1000, tail=400):  # type: ignore[misc]
+        if len(text) <= budget:
+            return text
+        return (text[: budget - tail] + "\n[... %d characters omitted by the gate ...]\n"
+                % (len(text) - budget) + text[-tail:])
+
+try:
     from completion_claim_gate import COMPLETION_RE, fire_notify
 except Exception:  # pragma: no cover - defensive; never wedge the subagent
     COMPLETION_RE = re.compile(
@@ -551,7 +567,7 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
             obj = json.loads(line)
         except Exception:
             continue
-        out.append(json.dumps(obj)[:1000])
+        out.append(entry_excerpt(json.dumps(obj)))
     return "\n".join(out)[-max_chars:]
 
 
@@ -746,7 +762,7 @@ def main() -> None:
 
     log(f"Completion language in {agent_type}/{agent_id[:8]} — verifying ({_CONFIGURED_JUDGE})")
 
-    verdict = call_verifier(claim[:8000], agent_type, read_transcript_tail(agent_transcript))
+    verdict = call_verifier(claim_excerpt(claim), agent_type, read_transcript_tail(agent_transcript))
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     verdict_path = VERDICT_DIR / f"{ts}_{agent_type}_{agent_id[:8]}.json"

@@ -33,14 +33,14 @@ NEW_MAIN_HELPERS = (
     "_prose_envelope_code", "_libsystem", "_proc_bsdinfo", "_procargs2", "_parse_procargs2",
     "_is_claude", "_argv_has_print_flag", "_claude_ancestor_has_print_flag",
     "_scan_transcript_entrypoints", "_evaluate_json_skip", "_skip_record_landed",
-    "_record_json_skip",
+    "_record_json_skip", "_pid_argv", "_pid_is_gate", "claim_excerpt", "entry_excerpt",
 )
 NEW_SUB_HELPERS = ("_log_nonblocking", "_on_watchdog", "_arm_watchdog", "_disarm_watchdog")
 
 # The whole configuration surface. Adding a knob means adding it here AND to the
 # README configuration table (S-02 checks both).
 MAIN_ENV_ONLY = {"CLAUDE_CONFIG_DIR", "VALIDATION_GATE_CONFIG", "COMPLETION_GATE_SKIP_HEADLESS",
-                 "VALIDATION_GATE_IN_JUDGE"}
+                 "VALIDATION_GATE_IN_JUDGE", "VALIDATION_GATE_JUDGE_NONCE"}
 MAIN_SETTINGS = {
     "VALIDATION_GATE_STATE_DIR", "VALIDATION_GATE_VERDICT_DIR", "VALIDATION_GATE_LOG",
     "VALIDATION_GATE_NOTIFY", "OLLAMA_URL", "OLLAMA_VERIFIER_MODEL", "OLLAMA_VERIFIER_TIMEOUT_S",
