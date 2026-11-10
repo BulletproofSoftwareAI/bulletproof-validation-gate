@@ -5,9 +5,9 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
-## Unreleased
+## 0.3.11 — 2026-11-10
 
-Two fixes from the 2026-11-10 security review. The version is not bumped yet.
+Two fixes from the 2026-11-10 security review, and a CI change.
 
 ### Fixed
 - **A claim after the first 8,000 characters is now judged.** Both gates sent the judge
@@ -17,6 +17,8 @@ Two fixes from the 2026-11-10 security review. The version is not bumped yet.
   language (`claim_excerpt`, at most about 8,000 characters), with a marker
   `[... N characters omitted by the gate ...]` wherever text is left out. Transcript
   entries are cut the same way (`entry_excerpt`: head and tail, not the head alone).
+  The judge still does not read all of a long message: text outside the head, the tail
+  and the windows around completion language is left out and shown only as the marker.
 - **A judge-directory marker written by the judged session no longer passes.** The
   marker's pid had to be any ancestor of the hook, and the claude process is one, so a
   session could create `<tmp>/vg-judge-x/.vg-judge-marker` naming its parent and skip
@@ -38,6 +40,17 @@ Two fixes from the 2026-11-10 security review. The version is not bumped yet.
   non-gate ancestor), J-49f (`_pid_is_gate`), J-70..J-72 (long claim reaches the judge in
   both gates, excerpt bounds, transcript entry tail). J-44/J-44b still prove a genuine
   judge session passes through under `env -i`.
+
+### CI
+- The CodeQL workflow first asks whether the repository is private. While it is (and the
+  repository variable `CODEQL_ON_PRIVATE` is not `true`) the analysis is skipped instead
+  of failing at the upload; it runs by itself once the repository is public. No shipped
+  file is involved.
+
+### Documentation
+- Repository links (README, `docs/INSTALL.md`, SECURITY.md, `plugin.json` homepage and
+  repository, the SBOM's vcs reference) point at the `BulletproofSoftwareAI`
+  organization.
 
 ## 0.3.10 — 2026-11-06
 

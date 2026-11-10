@@ -8,7 +8,7 @@
     {
       "name": "validation-gate",
       "description": "Stop and SubagentStop hooks that block unverified completion claims; the judge is local Ollama, your Claude subscription (claude CLI), or an opt-in API",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "source": "./",
       "author": {
         "name": "bulletproofsoftware-ai"
