@@ -296,7 +296,7 @@ repository content: a checked-out project cannot make itself look like a judge s
 (it is not a direct child of a system temp directory, and a committed marker cannot name
 the pid of a gate that is the hook's live ancestor).
 A marker and directory written by the session itself no longer
-pass (changed after 0.3.10): the pid in the marker must be a running gate above the hook, and a session cannot
+pass (changed in 0.3.11): the pid in the marker must be a running gate above the hook, and a session cannot
 put a process above itself. A process that already runs as the same user can still set
 `VALIDATION_GATE_IN_JUDGE=1` in the hook's environment and skip the gate. That is consistent with [SECURITY.md](SECURITY.md), which describes the
 gate as advisory, not a security boundary: it checks the assistant's claims, it does not
