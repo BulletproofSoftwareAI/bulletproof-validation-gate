@@ -156,6 +156,7 @@ See [`config.example.json`](config.example.json).
 | `VALIDATION_GATE_OPENAI_KEY_ENV` | `OPENAI_API_KEY` | The **name** of the environment variable that holds the key. An empty variable sends no `Authorization` header (local servers). |
 | `VALIDATION_GATE_OPENAI_TIMEOUT_S` | `45` | Seconds per call. |
 | `VALIDATION_GATE_IN_JUDGE` | *(unset)* | **Environment only, internal.** The gate sets it to `1` for every judge process it starts; a gate that sees it passes through at once (the recursion guard). Do not set it yourself: it turns both gates off. |
+| `VALIDATION_GATE_JUDGE_NONCE` | *(unset)* | **Environment only, internal.** The gate sets it for every judge process it starts, to the random nonce in that judge directory's marker. A gate that finds a judge-directory marker with a different nonce does not treat it as a judge session. Do not set it yourself. |
 
 API keys are read **only from the environment**, never from the config file, and are
 never written to a log, a verdict file or the block message. A `user:password@` part of
@@ -278,10 +279,14 @@ run *inside* its own judge session. Two independent signals make it pass through
    directory, resolves to a directory that is a direct child of a system temp directory
    (`TMPDIR`, `/tmp`, `/var/tmp`, or the per-user macOS temp dir), is named `vg-judge-…`,
    and holds a regular, non-symlink marker owned by the same user with mode exactly 0600
-   whose pid is one of the gate's own ancestor processes (where the platform gives no
-   way to read process ancestry, the pid condition is skipped). A project merely named
-   `vg-judge-x`, a copied marker, a symlinked marker or a marker with another mode does
-   not count. The directory and marker are removed when the judge returns, times out
+   whose pid is one of the gate's own ancestor processes **and is itself a running gate**
+   (one of the two gate scripts is on that process's command line, read from the
+   kernel). Where the platform gives no way to read process ancestry or the command
+   line, the marker does not count and the gate judges. If the nonce the starting gate
+   placed in the judge's environment (`VALIDATION_GATE_JUDGE_NONCE`) reaches the hook, it
+   must equal the marker's. A project merely named `vg-judge-x`, a copied marker, a
+   symlinked marker, a marker with another mode, or a marker the session wrote itself
+   naming its own parent process does not count. The directory and marker are removed when the judge returns, times out
    or fails. If the gate itself is killed (SIGKILL) mid-judge, the `vg-judge-*`
    directory and the judge process can be left behind; they are harmless and can be
    deleted.
@@ -290,16 +295,17 @@ run *inside* its own judge session. Two independent signals make it pass through
 repository content: a checked-out project cannot make itself look like a judge session
 (it is not a direct child of a system temp directory, and a committed marker cannot name
 the pid of a gate that is the hook's live ancestor).
-It does not stop a process that already runs as the same user: such a process can create
-a marker and a matching directory itself (or simply set `VALIDATION_GATE_IN_JUDGE=1`) and
-skip the gate. That is consistent with [SECURITY.md](SECURITY.md), which describes the
+A marker and directory written by the session itself no longer
+pass (changed after 0.3.10): the pid in the marker must be a running gate above the hook, and a session cannot
+put a process above itself. A process that already runs as the same user can still set
+`VALIDATION_GATE_IN_JUDGE=1` in the hook's environment and skip the gate. That is consistent with [SECURITY.md](SECURITY.md), which describes the
 gate as advisory, not a security boundary: it checks the assistant's claims, it does not
 contain code running with your permissions.
 
 As a backstop the gate also refuses to start a judge at all whenever either signal is
 present. Tests: `tests/test_judge_backends.py` J-40..J-44b (including an `env -i`
 launcher with the judge pinned to `claude-cli` in `validation-gate.json`) and the
-spoofing cases J-45..J-49c. Limit: if the session uses a custom `TMPDIR` and the launcher
+spoofing cases J-45..J-49f. Limit: if the session uses a custom `TMPDIR` and the launcher
 strips it, signal 2 cannot find the directory; forward `TMPDIR` or
 `VALIDATION_GATE_IN_JUDGE` in that case.
 

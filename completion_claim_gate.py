@@ -273,6 +273,12 @@ IN_JUDGE_ENV = "VALIDATION_GATE_IN_JUDGE"
 # whose pid is one of its own ancestors, is inside a judge session (judge_dir_marked).
 JUDGE_DIR_PREFIX = "vg-judge-"
 JUDGE_MARKER_NAME = ".vg-judge-marker"
+# The marker nonce, also handed to the judge child in its environment (internal).
+JUDGE_NONCE_ENV = "VALIDATION_GATE_JUDGE_NONCE"
+# A marker counts only if the pid it names is a running gate: one of these scripts
+# among the first arguments of that process.
+GATE_SCRIPT_NAMES = ("completion_claim_gate.py", "subagent_completion_gate.py")
+GATE_ARGV_SCAN = 12
 _PAYLOAD_CWD = None   # the hook payload's cwd, recorded by main(); see in_judge_session
 # Removed from the claude-cli judge's environment so the CLI can only use its own
 # login (subscription), never fall back to a metered API key from the environment.
@@ -380,6 +386,62 @@ COMPLETION_PATTERNS = [
 ]
 
 COMPLETION_RE = re.compile("|".join(COMPLETION_PATTERNS), re.IGNORECASE)
+
+# What the judge is shown of a long final message. A fixed prefix let a claim placed
+# after it go unjudged (the prefilter matched the whole message, the judge saw none of
+# the claim), so the excerpt is the head, the tail and a window around completion
+# language, joined by a marker that says how much was left out.
+CLAIM_BUDGET = 8000
+CLAIM_HEAD, CLAIM_TAIL, CLAIM_WINDOW = 2400, 2400, 300
+ENTRY_BUDGET, ENTRY_TAIL = 1000, 400
+
+
+def _omitted(n: int) -> str:
+    return "\n[... %d characters omitted by the gate ...]\n" % n
+
+
+def claim_excerpt(claim: str, budget: int = CLAIM_BUDGET, pattern=None) -> str:
+    """claim itself when it fits the budget; otherwise its head, its tail and a window
+    around each completion-language match (last matches first, while the budget lasts),
+    in original order, with a marker wherever text was left out. Never raises."""
+    if not isinstance(claim, str) or len(claim) <= budget:
+        return claim
+    n = len(claim)
+    spans = [(0, CLAIM_HEAD), (n - CLAIM_TAIL, n)]
+    used = CLAIM_HEAD + CLAIM_TAIL
+    try:
+        matches = [m.span() for m in (pattern or COMPLETION_RE).finditer(claim)]
+    except Exception:
+        matches = []
+    for start, end in reversed(matches):
+        lo, hi = max(0, start - CLAIM_WINDOW), min(n, end + CLAIM_WINDOW)
+        if any(a <= lo and hi <= b for a, b in spans):
+            continue
+        if used + (hi - lo) > budget:
+            break
+        spans.append((lo, hi))
+        used += hi - lo
+    merged = []
+    for lo, hi in sorted(spans):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    out, pos = [], 0
+    for lo, hi in merged:
+        if lo > pos:
+            out.append(_omitted(lo - pos))
+        out.append(claim[lo:hi])
+        pos = hi
+    return "".join(out)
+
+
+def entry_excerpt(text: str, budget: int = ENTRY_BUDGET, tail: int = ENTRY_TAIL) -> str:
+    """One transcript entry for the judge: head and tail, never the head alone, so the
+    end of a long final message is in the excerpt too."""
+    if len(text) <= budget:
+        return text
+    return text[: budget - tail] + _omitted(len(text) - budget) + text[-tail:]
 
 def _write_private(path, text: str) -> None:
     """Write text 0600 under a 0700 parent.
@@ -1747,15 +1809,50 @@ def _ancestor_pids(max_hops: int = 64):
     return None
 
 
+def _pid_argv(pid: int):
+    """argv of a live process of this uid, or None. macOS: KERN_PROCARGS2; Linux: /proc."""
+    try:
+        if sys.platform == "darwin":
+            ctypes, lib = _libsystem()
+            info = _proc_bsdinfo(ctypes, lib, pid)
+            if info is None or info[1] != os.geteuid():
+                return None
+            parsed = _parse_procargs2(_procargs2(ctypes, lib, pid))
+            return None if parsed is None else list(parsed[1])
+        if os.path.isdir("/proc/self"):
+            if os.stat("/proc/%d" % pid).st_uid != os.geteuid():
+                return None
+            with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                raw = fh.read(65536)
+            return [a.decode("utf-8", "surrogateescape") for a in raw.split(b"\0") if a]
+    except Exception:
+        return None
+    return None
+
+
+def _pid_is_gate(pid: int) -> bool:
+    """True only if pid is a running gate of this user: one of its first arguments is a
+    gate script by name. The session under judgement cannot choose the command line of a
+    process above it, so naming its own parent (the claude process) in a marker fails
+    here. Unreadable argv means no."""
+    argv = _pid_argv(pid)
+    if not argv:
+        return False
+    return any(os.path.basename(a) in GATE_SCRIPT_NAMES for a in argv[1:GATE_ARGV_SCAN])
+
+
 def judge_dir_marked(path) -> bool:
     """True only if path is a judge directory THIS gate's parent chain created:
       - its realpath is a direct child of a system temp dir (_temp_roots) and its name
         starts with vg-judge- (a project merely named vg-judge-x elsewhere does not count);
       - the marker in it is a regular file (lstat: a symlink does not count), owned by
         this uid, mode exactly 0600, holding "<pid> <32 hex nonce>";
-      - that pid is one of this process's ancestors (the gate that started the judge), so
-        a copied or cloned marker does not count either. Where ancestry cannot be read
-        at all, the first two conditions decide. Never raises."""
+      - that pid is one of this process's ancestors AND is itself a running gate
+        (_pid_is_gate: a gate script on its command line), so a copied marker, or one the
+        judged session wrote naming its own parent, does not count. Where ancestry or
+        the command line cannot be read, the answer is False: the gate judges;
+      - if the starting gate's nonce reached this process's environment, it must equal
+        the marker's. Never raises."""
     if not isinstance(path, str) or not path:
         return False
     try:
@@ -1776,8 +1873,17 @@ def judge_dir_marked(path) -> bool:
             os.close(fd)
         if len(fields) != 2 or not fields[0].isdigit() or not re.fullmatch(r"[0-9a-f]{32}", fields[1]):
             return False
+        # The nonce the starting gate put in the judge's environment, when it got here
+        # (an `env -i` launcher drops it): a marker with another nonce is not ours.
+        held = os.environ.get("VALIDATION_GATE_JUDGE_NONCE")
+        if held and not secrets.compare_digest(held, fields[1]):
+            return False
+        # Ancestry that cannot be read proves nothing: judge (never pass on path and
+        # mode alone, which the judged session can produce itself).
         ancestors = _ancestor_pids()
-        return ancestors is None or int(fields[0]) in ancestors
+        if not ancestors or int(fields[0]) not in ancestors:
+            return False
+        return _pid_is_gate(int(fields[0]))
     except (OSError, ValueError):
         return False
 
@@ -1838,12 +1944,15 @@ def _run_judge_child(argv, stdin_text: str, timeout_s: float):
         mfd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             os.fchmod(mfd, 0o600)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  owner-only
-            os.write(mfd, ("%d %s\n" % (os.getpid(), secrets.token_hex(16))).encode("ascii"))
+            nonce = secrets.token_hex(16)
+            os.write(mfd, ("%d %s\n" % (os.getpid(), nonce)).encode("ascii"))
         finally:
             os.close(mfd)
+        child_env = _judge_child_env()
+        child_env[JUDGE_NONCE_ENV] = nonce
         proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit  operator-configured executable, argv list, no shell
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=cwd, env=_judge_child_env(), start_new_session=True, shell=False)
+            cwd=cwd, env=child_env, start_new_session=True, shell=False)
         try:
             out, err = proc.communicate(stdin_text.encode("utf-8"), timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -2259,8 +2368,8 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
         for line in tail:
             try:
                 obj = json.loads(line)
-                # Truncate large entries
-                text = json.dumps(obj)[:1000]
+                # Truncate large entries (head and tail: see entry_excerpt)
+                text = entry_excerpt(json.dumps(obj))
                 out.append(text)
             except Exception:
                 continue
@@ -2425,9 +2534,9 @@ def main() -> None:
     if skip_info.get("refused") != "not-container-start":
         log(f"json-skip: refused ({skip_info.get('refused')}) (session={session_id})")
 
-    # Length safeguard: very long messages are unlikely to be bare claims.
-    # But still check. We do truncate for the verifier.
-    claim_for_verifier = claim[:8000]
+    # A long message is cut for the verifier, but never to its head alone: the tail
+    # and the text around completion language are kept (claim_excerpt).
+    claim_for_verifier = claim_excerpt(claim)
     transcript_excerpt = read_transcript_tail(transcript_path)
 
     backend, problem = resolve_judge_guarded(_MAIN_DL)

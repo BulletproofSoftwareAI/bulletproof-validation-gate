@@ -590,12 +590,114 @@ class SpoofedJudgeDir(JudgeCase):
     def test_J_49b_wrong_name_prefix(self):
         self.assertJudged(self.judge_dir(self.tmpdir, name="judge-vg-x"), "j49b")
 
-    def test_J_49c_valid_judge_dir_bypasses(self):
-        # Non-vacuity for J-45..J-49b: the same dir done right (in TMPDIR, 0600 marker
-        # naming an ancestor, the test process) is a judge session, as payload cwd or own cwd.
+    def test_J_49c_marker_naming_a_non_gate_ancestor_is_judged(self):
+        # The forgery a judged session can do itself: a well-formed dir in TMPDIR whose
+        # 0600 marker names a live ancestor of the hook (here the test process, standing
+        # in for the claude process). The ancestor is not a gate, so the claim is judged,
+        # as payload cwd and as own cwd. (This dir passed through before 0.3.11.)
         d = self.judge_dir(self.tmpdir)
-        self.assertBypassed(d, "j49c")
-        self.assertBypassed(None, "j49d", proc_cwd=d)
+        self.assertJudged(d, "j49c")
+        self.assertJudged(None, "j49d", proc_cwd=d)
+
+    def test_J_49e_marker_nonce_must_match_the_held_nonce(self):
+        # Under a real gate ancestor a marker still fails when the nonce the starting
+        # gate handed down differs from the marker's; unit level, ancestry stubbed.
+        d = self.judge_dir(self.tmpdir)
+        body = ("import json, os; g._ancestor_pids = lambda *a: {%d}; "
+                "g._pid_is_gate = lambda pid: True; r = [g.judge_dir_marked(%r)]; "
+                "os.environ[g.JUDGE_NONCE_ENV] = 'cd' * 16; r.append(g.judge_dir_marked(%r)); "
+                "os.environ[g.JUDGE_NONCE_ENV] = 'ab' * 16; r.append(g.judge_dir_marked(%r)); "
+                "g._ancestor_pids = lambda *a: None; r.append(g.judge_dir_marked(%r)); "
+                "g._ancestor_pids = lambda *a: {%d}; g._pid_is_gate = lambda pid: False; "
+                "r.append(g.judge_dir_marked(%r)); print(json.dumps(r))"
+                % (os.getpid(), d, d, d, d, os.getpid(), d))
+        rc, out, err, _ = H.run_process(
+            [H.PY, "-s", "-c", self.gate_code("completion_claim_gate", body)],
+            {"HOME": self.home, "PATH": "/usr/bin:/bin", "TMPDIR": self.tmpdir}, self.home)
+        self.assertEqual(rc, 0, err[-400:])
+        # gate ancestor, no held nonce | wrong nonce | right nonce | ancestry unreadable |
+        # ancestor that is not a gate
+        self.assertEqual(json.loads(out), [True, False, True, False, False])
+
+    def test_J_49f_pid_is_gate_reads_the_command_line(self):
+        # This process is `python -c ...`: not a gate. A child started as a gate script is.
+        body = ("import json, os, subprocess, sys; "
+                "p = subprocess.Popen([sys.executable, '-s', os.path.join(%r, 'completion_claim_gate.py')], "
+                "stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                "import time; time.sleep(0.5); "
+                "r = [g._pid_is_gate(os.getpid()), g._pid_is_gate(p.pid), g._pid_is_gate(1)]; "
+                "p.stdin.close(); p.wait(); print(json.dumps(r))" % self.gov)
+        rc, out, err, _ = H.run_process(
+            [H.PY, "-s", "-c", self.gate_code("completion_claim_gate", body)],
+            {"HOME": self.home, "PATH": "/usr/bin:/bin", "TMPDIR": self.tmpdir}, self.home)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(json.loads(out), [False, True, False])
+
+
+class LongClaim(JudgeCase):
+    """A claim past the first 8,000 characters reaches the judge (it was cut off before)."""
+
+    FILLER = "Here is the plan for the next step, item by item. "   # no completion language
+    TAIL = "Everything is fixed, deployed and verified."
+
+    def long_message(self):
+        body = self.FILLER * 200
+        self.assertGreater(len(body), 9000)
+        return body + self.TAIL
+
+    def test_J_70_claim_at_the_end_reaches_the_judge(self):
+        msg = self.long_message()
+        for runner, sid in ((self.main, "j70m"), (self.sub, "j70s")):
+            before = len(self.p_calls())
+            run = runner(sid=sid, message=msg, VALIDATION_GATE_JUDGE="claude-cli",
+                         PATH=self.cli_path(), FAKE_CLAUDE_MODE="FAIL",
+                         SUBAGENT_GATE_FAIL_CLOSED="1")
+            self.assertEqual(run.decision, "block", sid)
+            calls = self.p_calls()[before:]
+            self.assertEqual(len(calls), 1, sid)
+            prompt = calls[0]["stdin"]
+            self.assertIn(self.TAIL, prompt, "%s: the claim at the end never reached the judge" % sid)
+            self.assertIn(msg[:200], prompt, "%s: the head of the message is gone" % sid)
+            self.assertRegex(prompt, r"\[\.\.\. \d+ characters omitted by the gate \.\.\.\]")
+            self.assertLess(len(prompt), len(msg) + 6000, "%s: the excerpt is not bounded" % sid)
+            # The excerpt sits inside the per-call nonce fences like any other claim.
+            fences = NONCE_RE.findall(prompt)
+            self.assertGreaterEqual(len(fences), 4, sid)
+            end_fence = re.search(r"<<<[0-9a-f]{16}_END>>>", prompt)
+            self.assertLess(prompt.index(self.TAIL), end_fence.start(), sid)
+
+    def test_J_71_excerpt_unit(self):
+        body = ("import json; F = %r; "
+                "mid = F * 100 + 'The migration is deployed now. ' + F * 120; "
+                "e = g.claim_excerpt(mid); short = 'All done.'; "
+                "big = ('done. ' * 4000); eb = g.claim_excerpt(big); "
+                "t = g.entry_excerpt('h' * 700 + 'x' * 2000 + 'TAILEND'); "
+                "print(json.dumps([len(mid), len(e), 'is deployed now' in e, e.startswith(mid[:2400]), "
+                "e.endswith(mid[-2400:]), g.claim_excerpt(short) == short, len(eb) <= 8000 + 400, "
+                "t.endswith('TAILEND'), t.startswith('h' * 600), len(t) < 1100]))" % self.FILLER)
+        rc, out, err, _ = H.run_process(
+            [H.PY, "-s", "-c", self.gate_code("completion_claim_gate", body)],
+            {"HOME": self.home, "PATH": "/usr/bin:/bin"}, self.home)
+        self.assertEqual(rc, 0, err[-400:])
+        r = json.loads(out)
+        self.assertGreater(r[0], 9000)
+        self.assertLessEqual(r[1], 8000 + 200)
+        self.assertEqual(r[2:], [True] * 8)
+
+    def test_J_72_tail_of_final_transcript_entry_is_kept(self):
+        import tempfile  # noqa: PLC0415
+        entry = {"type": "assistant", "message": {"content": "p" * 3000 + " exit code 0 TRANSCRIPT-TAIL"}}
+        fd, path = tempfile.mkstemp(dir=self.home, suffix=".jsonl")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        for module in ("completion_claim_gate", "subagent_completion_gate"):
+            body = "print(g.read_transcript_tail(%r))" % path
+            rc, out, err, _ = H.run_process(
+                [H.PY, "-s", "-c", self.gate_code(module, body)],
+                {"HOME": self.home, "PATH": "/usr/bin:/bin"}, self.home)
+            self.assertEqual(rc, 0, err[-400:])
+            self.assertIn("TRANSCRIPT-TAIL", out, module)
+            self.assertLess(len(out), 1200, module)
 
 
 class EnvIUserFill(JudgeCase):
