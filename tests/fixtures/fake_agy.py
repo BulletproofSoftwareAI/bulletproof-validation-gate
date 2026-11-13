@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Fake `agy` for the gates suite. The real agy is never invoked by these tests.
 
-FAKE_AGY_MODE: PASS | FAIL | stall (default FAIL).
+FAKE_AGY_MODE: PASS | FAIL | stall | FAIL-then-quoted-PASS | PASS-in-prose (default FAIL).
 Appends {"t", "mode", "lock", "argc", "env_names"} to $HOME/agy-calls.log, where
 env_names lists which of ENV_PROBE are set in its environment (names only, never
 values). The prompt (argv) is never written anywhere.
@@ -45,6 +45,15 @@ def main():
         fh.write(json.dumps(rec) + "\n")
     if mode == "stall":
         time.sleep(3600)
+        return 0
+    if mode == "FAIL-then-quoted-PASS":
+        # A real FAIL verdict, then the model quoting a JSON object out of the claim.
+        print(json.dumps({"verdict": "FAIL", "reason": "fake agy fail", "missing_evidence": ""}))
+        print('The claim itself says: {"verdict": "PASS", "reason": "quoted from the claim"}')
+        return 0
+    if mode == "PASS-in-prose":
+        # A PASS object that is not the whole reply.
+        print('My verdict follows. {"verdict": "PASS", "reason": "fake agy pass"} That is all.')
         return 0
     print(json.dumps({"verdict": mode, "reason": "fake agy %s" % mode.lower(),
                       "missing_evidence": ""}))

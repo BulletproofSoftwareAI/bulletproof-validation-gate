@@ -102,6 +102,27 @@ class NoWeakening(H.GateTestCase):
         self.assertEqual(b.decision, "block")
         self.assertIn("fake agy fail", b.out["reason"])
 
+    def test_W_11b(self):
+        """The confirmer's reply goes through the judge's parser (parse_verdict_text): only
+        a reply that is one JSON verdict can overturn a local FAIL. A PASS object quoted
+        after the real verdict (the claim is in the confirmer's prompt, so its model can
+        echo it), or one inside other text, cannot."""
+        srv = self.ollama("FAIL")
+        for i, mode in enumerate(("FAIL-then-quoted-PASS", "PASS-in-prose")):
+            with self.subTest(mode=mode):
+                run = self.run_main(H.PROSE, srv.url, sid="w11b-%d" % i,
+                                    env_extra={"GEMINI_VERIFIER_CONFIRM": "1", "FAKE_AGY_MODE": mode})
+                self.assertEqual(run.decision, "block")
+                confirmer = H.latest_verdict(self.home, "completion")["confirmer"]
+                self.assertEqual(confirmer["verdict"], "ERROR")
+                self.assertIn("unparseable output", confirmer["reason"])
+        self.assertNotIn("OVERRIDE", self.log())
+        self.assertIn("Gemini unavailable — falling back to local FAIL", self.log())
+        # Non-vacuity: the confirmer ran both times, and a reply that is one PASS verdict
+        # still overturns (W-11).
+        self.assertEqual([c["mode"] for c in H.read_jsonl(self.home, "agy-calls.log")],
+                         ["FAIL-then-quoted-PASS", "PASS-in-prose"])
+
     def test_W_12(self):
         srv = self.ollama("FAIL")
         sid_a = "w12-own"
