@@ -102,6 +102,27 @@ class NoWeakening(H.GateTestCase):
         self.assertEqual(b.decision, "block")
         self.assertIn("fake agy fail", b.out["reason"])
 
+    def test_W_11b(self):
+        """The confirmer's reply goes through the judge's parser (parse_verdict_text): only
+        a reply that is one JSON verdict can overturn a local FAIL. A PASS object quoted
+        after the real verdict (the claim is in the confirmer's prompt, so its model can
+        echo it), or one inside other text, cannot."""
+        srv = self.ollama("FAIL")
+        for i, mode in enumerate(("FAIL-then-quoted-PASS", "PASS-in-prose")):
+            with self.subTest(mode=mode):
+                run = self.run_main(H.PROSE, srv.url, sid="w11b-%d" % i,
+                                    env_extra={"GEMINI_VERIFIER_CONFIRM": "1", "FAKE_AGY_MODE": mode})
+                self.assertEqual(run.decision, "block")
+                confirmer = H.latest_verdict(self.home, "completion")["confirmer"]
+                self.assertEqual(confirmer["verdict"], "ERROR")
+                self.assertIn("unparseable output", confirmer["reason"])
+        self.assertNotIn("OVERRIDE", self.log())
+        self.assertIn("Gemini unavailable — falling back to local FAIL", self.log())
+        # Non-vacuity: the confirmer ran both times, and a reply that is one PASS verdict
+        # still overturns (W-11).
+        self.assertEqual([c["mode"] for c in H.read_jsonl(self.home, "agy-calls.log")],
+                         ["FAIL-then-quoted-PASS", "PASS-in-prose"])
+
     def test_W_12(self):
         srv = self.ollama("FAIL")
         sid_a = "w12-own"
@@ -125,6 +146,35 @@ class NoWeakening(H.GateTestCase):
         c = self.run_main(H.PROSE, url, sid="w13-c",
                           env_extra=dict(base, COMPLETION_GATE_SKIP_HEADLESS="0"))
         self.assertEqual(c.decision, "block")
+
+    def test_W_13b(self):
+        """Every pass-through caused by a switch leaves an audit line in that gate's log.
+        The switches themselves are documented design (SECURITY.md); a gate that was
+        switched off must not look, in its log, like a gate that never ran."""
+        srv = self.ollama("FAIL")
+        cases = (
+            (self.run_main, "completion_gate.log", "COMPLETION_GATE_SKIP_HEADLESS"),
+            (self.run_main, "completion_gate.log", "VALIDATION_GATE_IN_JUDGE"),
+            (self.run_sub, "subagent_gate.log", "VALIDATION_GATE_IN_JUDGE"),
+            (self.run_sub, "subagent_gate.log", "SUBAGENT_GATE_DISABLED"),
+        )
+        for i, (run_gate, log_name, switch) in enumerate(cases):
+            with self.subTest(gate=run_gate.__name__, switch=switch):
+                before = self.log(log_name)
+                self.assertNotIn(switch, before)
+                run = run_gate(H.PROSE, srv.url, sid="w13b-%d" % i, env_extra={switch: "1"})
+                self.assertEqual(run.decision, "pass")
+                added = self.log(log_name)[len(before):]
+                self.assertRegex(added, r"(?m)^\[[^\]]+\] pass-through: %s=1 .*not judged" % switch)
+                try:
+                    os.unlink(H.log_path(self.home, log_name))  # the next case starts clean
+                except OSError:
+                    pass
+        self.assertEqual(srv.count, 0)
+        # Non-vacuity: with no switch set the claim is judged and no such line is written.
+        self.assertEqual(self.run_main(H.PROSE, srv.url, sid="w13b-n").decision, "block")
+        self.assertEqual(self.run_sub(H.PROSE, srv.url, sid="w13b-s").decision, "block")
+        self.assertNotIn("pass-through:", self.log() + self.log("subagent_gate.log"))
 
 
 class NoWeakeningFallback(H.GateTestCase):

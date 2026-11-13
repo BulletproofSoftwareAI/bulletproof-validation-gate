@@ -2332,18 +2332,16 @@ def call_gemini_confirmer(claim: str, transcript_excerpt: str,
 
     latency_ms = int((time.time() - start) * 1000)
     text = (proc.stdout or "").strip()
-    text = re.sub(r"(?is)<think>.*?</think>", "", text).strip()
-    text = re.sub(r"^\s*`{3}(?:json)?\s*", "", text)
-    text = re.sub(r"\s*`{3}\s*$", "", text).strip()
-    # agy may emit banner lines; take the last JSON object present.
-    matches = re.findall(r"\{.*?\}", text, re.S)
-    for candidate in reversed(matches or ([text] if text else [])):
-        try:
-            obj = json.loads(candidate)
-        except Exception:
-            continue
+    # The same parser as the primary judge: the whole reply must be one JSON verdict
+    # (PASS or FAIL). Taking the last {...} fragment anywhere in stdout let a JSON
+    # object quoted from the claim, after the real verdict, overturn a local FAIL.
+    # Any other output is an ERROR below, and the local FAIL stands.
+    try:
+        obj = parse_verdict_text(text)
+    except Exception:
+        obj = None
+    if obj is not None:
         obj["latency_ms"] = latency_ms
-        obj["verdict"] = str(obj.get("verdict", "UNPARSEABLE")).upper()
         return obj
     # Surface stderr. Empty stdout with rc=0 is agy's tool-permission failure mode and
     # is indistinguishable from a model refusal unless stderr is reported.
@@ -2431,7 +2429,11 @@ def main() -> None:
     # Recursion guard: set by this gate in the environment of every judge child process
     # (a `claude -p` judge loads managed hooks, and could load this gate). A gate running
     # inside a judge run never judges. Environment only, like the switch below.
+    # Both environment switches leave an audit line: a gate that was switched off must
+    # not look, in its log, like a gate that never ran.
     if os.environ.get("VALIDATION_GATE_IN_JUDGE") == "1":
+        log("pass-through: VALIDATION_GATE_IN_JUDGE=1 in the environment (judge-session "
+            "recursion guard) — claim not judged")
         emit_pass_through()
     # Unattended runs (for example agents driven over SSH) have no reader for a
     # block; the agent spends its final turn answering the gate instead of
@@ -2439,6 +2441,8 @@ def main() -> None:
     # deliberately NOT a config-file key, so it can never switch the gate off
     # globally by accident.
     if os.environ.get("COMPLETION_GATE_SKIP_HEADLESS") == "1":
+        log("pass-through: COMPLETION_GATE_SKIP_HEADLESS=1 in the environment (unattended "
+            "run) — claim not judged")
         emit_pass_through()
     try:
         raw = sys.stdin.read()

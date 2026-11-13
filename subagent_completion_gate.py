@@ -691,9 +691,14 @@ Output ONLY a single line of valid JSON:
 def main() -> None:
     _arm_watchdog()
     # Recursion guard 1 (see completion_claim_gate.py main): the environment variable.
+    # Both switches leave an audit line, as in the main gate.
     if os.environ.get("VALIDATION_GATE_IN_JUDGE") == "1":
+        log("pass-through: VALIDATION_GATE_IN_JUDGE=1 in the environment (judge-session "
+            "recursion guard) — report not judged")
         emit_pass_through()
     if _setting("SUBAGENT_GATE_DISABLED", "") == "1":
+        log("pass-through: SUBAGENT_GATE_DISABLED=1 (kill switch, environment or config "
+            "file) — report not judged")
         emit_pass_through()
 
     try:
@@ -752,6 +757,11 @@ def main() -> None:
     skip = {t.strip() for t in _setting("SUBAGENT_GATE_SKIP_TYPES", "").split(",") if t.strip()}
     if agent_type in skip:
         emit_pass_through()
+    # agent_type is payload text, and from here on it is part of a file name (the verdict
+    # file), of the judge prompt OUTSIDE the nonce fences, and of log lines. Keep a plain
+    # name only: no path separator, quote, blank or newline, at most 64 characters. The
+    # skip list above is matched against the payload's own value, as before.
+    agent_type = re.sub(r"[^A-Za-z0-9:_.-]", "_", agent_type)[:64]
 
     if not claim:
         emit_pass_through()
