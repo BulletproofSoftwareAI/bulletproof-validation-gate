@@ -752,6 +752,11 @@ def main() -> None:
     skip = {t.strip() for t in _setting("SUBAGENT_GATE_SKIP_TYPES", "").split(",") if t.strip()}
     if agent_type in skip:
         emit_pass_through()
+    # agent_type is payload text, and from here on it is part of a file name (the verdict
+    # file), of the judge prompt OUTSIDE the nonce fences, and of log lines. Keep a plain
+    # name only: no path separator, quote, blank or newline, at most 64 characters. The
+    # skip list above is matched against the payload's own value, as before.
+    agent_type = re.sub(r"[^A-Za-z0-9:_.-]", "_", agent_type)[:64]
 
     if not claim:
         emit_pass_through()
