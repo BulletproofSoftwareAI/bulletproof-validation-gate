@@ -691,9 +691,14 @@ Output ONLY a single line of valid JSON:
 def main() -> None:
     _arm_watchdog()
     # Recursion guard 1 (see completion_claim_gate.py main): the environment variable.
+    # Both switches leave an audit line, as in the main gate.
     if os.environ.get("VALIDATION_GATE_IN_JUDGE") == "1":
+        log("pass-through: VALIDATION_GATE_IN_JUDGE=1 in the environment (judge-session "
+            "recursion guard) — report not judged")
         emit_pass_through()
     if _setting("SUBAGENT_GATE_DISABLED", "") == "1":
+        log("pass-through: SUBAGENT_GATE_DISABLED=1 (kill switch, environment or config "
+            "file) — report not judged")
         emit_pass_through()
 
     try:

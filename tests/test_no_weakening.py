@@ -147,6 +147,35 @@ class NoWeakening(H.GateTestCase):
                           env_extra=dict(base, COMPLETION_GATE_SKIP_HEADLESS="0"))
         self.assertEqual(c.decision, "block")
 
+    def test_W_13b(self):
+        """Every pass-through caused by a switch leaves an audit line in that gate's log.
+        The switches themselves are documented design (SECURITY.md); a gate that was
+        switched off must not look, in its log, like a gate that never ran."""
+        srv = self.ollama("FAIL")
+        cases = (
+            (self.run_main, "completion_gate.log", "COMPLETION_GATE_SKIP_HEADLESS"),
+            (self.run_main, "completion_gate.log", "VALIDATION_GATE_IN_JUDGE"),
+            (self.run_sub, "subagent_gate.log", "VALIDATION_GATE_IN_JUDGE"),
+            (self.run_sub, "subagent_gate.log", "SUBAGENT_GATE_DISABLED"),
+        )
+        for i, (run_gate, log_name, switch) in enumerate(cases):
+            with self.subTest(gate=run_gate.__name__, switch=switch):
+                before = self.log(log_name)
+                self.assertNotIn(switch, before)
+                run = run_gate(H.PROSE, srv.url, sid="w13b-%d" % i, env_extra={switch: "1"})
+                self.assertEqual(run.decision, "pass")
+                added = self.log(log_name)[len(before):]
+                self.assertRegex(added, r"(?m)^\[[^\]]+\] pass-through: %s=1 .*not judged" % switch)
+                try:
+                    os.unlink(H.log_path(self.home, log_name))  # the next case starts clean
+                except OSError:
+                    pass
+        self.assertEqual(srv.count, 0)
+        # Non-vacuity: with no switch set the claim is judged and no such line is written.
+        self.assertEqual(self.run_main(H.PROSE, srv.url, sid="w13b-n").decision, "block")
+        self.assertEqual(self.run_sub(H.PROSE, srv.url, sid="w13b-s").decision, "block")
+        self.assertNotIn("pass-through:", self.log() + self.log("subagent_gate.log"))
+
 
 class NoWeakeningFallback(H.GateTestCase):
     GOV_MAIN = False

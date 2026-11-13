@@ -2429,7 +2429,11 @@ def main() -> None:
     # Recursion guard: set by this gate in the environment of every judge child process
     # (a `claude -p` judge loads managed hooks, and could load this gate). A gate running
     # inside a judge run never judges. Environment only, like the switch below.
+    # Both environment switches leave an audit line: a gate that was switched off must
+    # not look, in its log, like a gate that never ran.
     if os.environ.get("VALIDATION_GATE_IN_JUDGE") == "1":
+        log("pass-through: VALIDATION_GATE_IN_JUDGE=1 in the environment (judge-session "
+            "recursion guard) — claim not judged")
         emit_pass_through()
     # Unattended runs (for example agents driven over SSH) have no reader for a
     # block; the agent spends its final turn answering the gate instead of
@@ -2437,6 +2441,8 @@ def main() -> None:
     # deliberately NOT a config-file key, so it can never switch the gate off
     # globally by accident.
     if os.environ.get("COMPLETION_GATE_SKIP_HEADLESS") == "1":
+        log("pass-through: COMPLETION_GATE_SKIP_HEADLESS=1 in the environment (unattended "
+            "run) — claim not judged")
         emit_pass_through()
     try:
         raw = sys.stdin.read()
