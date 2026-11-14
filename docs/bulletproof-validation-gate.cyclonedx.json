@@ -13,7 +13,7 @@
       "type": "application",
       "bom-ref": "pkg:generic/bulletproof-validation-gate",
       "name": "bulletproof-validation-gate",
-      "version": "0.3.11",
+      "version": "0.3.12",
       "description": "Claude Code Stop and SubagentStop hooks that adversarially verify completion claims via a selectable judge (local Ollama, the claude CLI, or an opt-in API).",
       "licenses": [
         {
