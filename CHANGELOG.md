@@ -5,6 +5,42 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
+## 0.3.12 — 2026-11-14
+
+Fixes for rows 17, 18 and 19 of the 2026-11-13 Low-findings triage. One pull request: #3.
+
+### Fixed
+- **Low-findings fixes, 2026-11-13 triage rows 17, 18 and 19 (#3).** Row 17: the opt-in
+  confirmer (`GEMINI_VERIFIER_CONFIRM=1`) took the last `{...}` fragment anywhere in its
+  output, so a JSON object the model quoted from the claim after its real verdict could
+  overturn a local FAIL. The confirmer's reply now goes through `parse_verdict_text`, the
+  primary judge's parser. Row 18: `agent_type` from the hook payload was used as written
+  in the verdict file name, in the judge prompt outside the nonce fences, and in log
+  lines. `subagent_completion_gate.py` now reduces it, after the skip-list check, to
+  `[A-Za-z0-9:_.-]`, at most 64 characters. Row 19: two environment switches and the
+  sub-agent kill switch passed a claim through with no log line. Both gates now write a
+  `pass-through: <SWITCH>=1 ... not judged` line before passing through. Not in this
+  release: row 17 also asked for the confirmer prompt to go on stdin instead of the
+  command line; the transcript excerpt is still an argument of the `agy` process,
+  readable in the process list by other local users while it runs (accepted as a stated
+  limit; only with the opt-in confirmer switched on).
+
+### Changed behaviour
+- **Row 17.** With the confirmer on, a confirmer reply that wraps its verdict in other
+  text (a banner line, prose around the JSON) no longer counts as a verdict: it is logged
+  as an error and the local FAIL stands. Before, the last JSON object in the output was
+  taken.
+- **Row 18.** An agent type holding a character outside `[A-Za-z0-9:_.-]`, or longer
+  than 64 characters, appears in verdict file names, the judge prompt and the log with
+  those characters replaced by `_`. `SUBAGENT_GATE_SKIP_TYPES` is still matched against
+  the type as sent.
+- **Row 19.** One more log line per switched-off run. No decision changes.
+
+### Tests
+- `tests/test_no_weakening.py`: W-11b (two confirmer reply shapes, new modes in
+  `tests/fixtures/fake_agy.py`) and W-13b (four gate and switch pairs, plus a no-switch
+  control). `tests/test_config.py`: C-18 (the reduced agent type).
+
 ## 0.3.11 — 2026-11-10
 
 Two fixes from the 2026-11-10 security review, and a CI change.
