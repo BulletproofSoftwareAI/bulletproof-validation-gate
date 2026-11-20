@@ -408,6 +408,30 @@ gate or a sibling) is owned by this repository. Other bulletproof gates
 (bulletproof-governance-plugin) vendor a pinned copy. Change it here first, update the
 SHA-256 pin in `tests/test_static_contract.py`, note it in the CHANGELOG, then re-vendor.
 
+## Place in the Bulletproof suite
+
+validation-gate is one of the Claude Code plugins in release one (in progress) of the
+[Bulletproof suite](https://github.com/BulletproofSoftwareAI/bulletproofsoftware), which is
+not published yet. What the suite's `main` branch records today:
+
+- `components.lock` pins this repository at tag `validation-gate--v0.3.12`, commit
+  `b2a0d3902461c820dc8ab0605061b89bb29f61a2`, for the `workspace` image. This repository's
+  `main` is at that commit.
+- `build/components/validation-gate.files` lists the paths copied into that image: the
+  plugin as Claude Code loads it, `install.sh`, the snippets, this README, the changelog, the
+  licence files and the text documents in `docs/`. `tests/`, `media/` and `docs/media/` are
+  left out.
+- In that image the plugin is installed from the suite's own local marketplace,
+  `bulletproof` (`build/components/claude-seed.json`), not from this repository's marketplace.
+- The suite's home app lists this plugin's recommended verifier model
+  (`OLLAMA_VERIFIER_MODEL` in [`config.example.json`](config.example.json)) among the models
+  the release needs from the user's own Ollama (`home/bphome/models.py`), and its
+  validation-gate light depends on the Ollama light (`home/bphome/lights.py`, `NEEDS`).
+- The suite's `main` sets no `VALIDATION_GATE_*` setting in its images, compose file or home
+  app, and its Ollama relay (`ollama-relay` in `compose.yaml`) admits `bphome`, `memory` and
+  `memory-dashboard`, not the workspace. How the judge is reached inside the stack is not
+  recorded there yet.
+
 ## License
 
 Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
