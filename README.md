@@ -4,7 +4,7 @@
 
 ![bulletproof-validation-gate — overview](docs/media/infographic.png)
 
-> Docs: [OVERVIEW](docs/OVERVIEW.md) · [INSTALL](docs/INSTALL.md) · [HOW-TO-USE](docs/HOW-TO-USE.md) · [ADMINISTRATOR](docs/ADMINISTRATOR.md) · [SBOM](docs/SBOM.md) · [CHANGELOG](CHANGELOG.md) · [scan report](docs/scan/scan-report.md) (covers 0.1.x). Media (infographic, slide deck, explainer video, briefing) lives in [`media/`](media/) and describes 0.1.x.
+> Docs: [OVERVIEW](docs/OVERVIEW.md) · [INSTALL](docs/INSTALL.md) · [HOW-TO-USE](docs/HOW-TO-USE.md) · [ADMINISTRATOR](docs/ADMINISTRATOR.md) · [SBOM](docs/SBOM.md) · [CHANGELOG](CHANGELOG.md) · [scan report](docs/scan/scan-report.md) (covers 0.1.x). Media (infographic, slide deck, explainer video, briefing) lives in [`media/`](media/) and describes 0.3.12 as shipped in Bulletproof suite v1.0.0 (2026-11-28).
 
 AI coding assistants love to say "Done!", "Fixed!", "All working!" — often without
 actually showing you the evidence. `bulletproof-validation-gate` is a Claude Code
