@@ -40,9 +40,13 @@ See the README's [Choosing a verifier model](../README.md#choosing-a-verifier-mo
 ## 2a. Install as a Claude Code plugin (recommended)
 
 ```
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-validation-gate
-/plugin install validation-gate@bulletproof-validation-gate
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+/plugin install validation-gate@bulletproof
 ```
+
+This installs the gate only, from the Bulletproof plugin catalog; `validation-gate@bulletproof` is
+its one install name, alone or with the rest of the suite. (This repository is also a single-plugin
+marketplace for development, which installs as `validation-gate@bulletproof-validation-gate`.)
 
 The plugin's `hooks/hooks.json` registers both hooks with `${CLAUDE_PLUGIN_ROOT}` paths
 and `"timeout"` values in seconds (`90` for `Stop`, `330` for `SubagentStop`). Updates
