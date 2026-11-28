@@ -65,16 +65,15 @@ skip for pure machine-JSON output of genuine `claude -p` runs (macOS only).
    or, with no Ollama, be logged in to Claude Code with a Claude subscription
    (`claude auth login`): the default `auto` backend then judges with `claude -p`
    and a small model (`haiku`).
-2. Add the marketplace and install the plugin:
+2. Add the Bulletproof plugin catalog and install the plugin (this installs the gate only):
    ```
-   /plugin marketplace add BulletproofSoftwareAI/bulletproof-validation-gate
-   /plugin install validation-gate@bulletproof-validation-gate
+   /plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+   /plugin install validation-gate@bulletproof
    ```
-   or in one step from a shell (the `--marketplace` option of `claude plugin install`,
-   present in Claude Code 2.1.318; the earliest version that has it was not checked):
-   ```
-   claude plugin install validation-gate --marketplace BulletproofSoftwareAI/bulletproof-validation-gate
-   ```
+   `validation-gate@bulletproof` is the plugin's one install name, alone or with the rest of
+   the suite. This repository is also a single-plugin marketplace for development; added as
+   one it installs as `validation-gate@bulletproof-validation-gate`, so use one id or the other.
+   Ports and install names of every Bulletproof product: [PORTS.md](https://github.com/BulletproofSoftwareAI/bulletproof-marketplace/blob/main/PORTS.md).
 3. To use the recommended model, put this in `~/.claude/validation-gate/config.json`
    (file mode 0600 or 0644):
    ```json
