@@ -288,7 +288,10 @@ class StaticContract(unittest.TestCase):
                 stack.extend(node.body)
         self.assertTrue(found <= allowed, sorted(found - allowed))
         shipped = sorted(os.path.basename(p) for p in glob.glob(os.path.join(H.GATES_DIR, "*.py")))
-        self.assertEqual(shipped, sorted([H.MAIN_GATE, H.SUB_GATE, H.STOP_CHAIN]))
+        # intent_judge.py (log-only intent judge) imports the main gate; the gates never import it.
+        self.assertEqual(shipped, sorted([H.MAIN_GATE, H.SUB_GATE, H.STOP_CHAIN, "intent_judge.py"]))
+        for gate in (NEW_MAIN, NEW_SUB):
+            self.assertNotIn("intent_judge", read(gate), "%s must not depend on the preview judge" % gate)
 
     def test_S_12(self):
         self.assertEqual(ast.get_source_segment(read(NEW_MAIN), module_value(tree(NEW_MAIN),

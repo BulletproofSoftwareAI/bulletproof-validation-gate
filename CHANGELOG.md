@@ -5,6 +5,26 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
+## Unreleased
+
+### Added
+- **Intent judge, log-only preview (`intent_judge.py`).** It judges what a final message
+  tells the user, and whether the turn's real tool results support it, instead of
+  matching completion keywords. Code assembles the record: every call of the turn, the
+  failed calls, and evidence found by searching the session (tool calls with their
+  recorded results, the compaction summary, the request) for the message's own terms.
+  One judge call labels each claim supported, contradicted, unsupported or hedged
+  against that record. (A two-pass design, with claims first and then evidence per
+  claim, was built and measured on real transcripts; with a local model it blocked
+  about four times as often, so it was dropped.) A pure
+  function maps them to block, note or pass per level (`light`, `standard`, `strict`,
+  `auto`). An admin-file-only `VALIDATION_GATE_LEVEL_FLOOR` stops a level from being
+  lowered. It is registered as a second `Stop` hook, off unless
+  `VALIDATION_GATE_INTENT=shadow`, and even then it only logs, from a detached process:
+  it never blocks a turn. `replay` measures it on existing transcripts, `replay
+  --refused` judges the messages a live gate refused (the catch test), and `report`
+  summarises the log. The main gate and the subagent gate are unchanged.
+
 ## 0.3.12 — 2026-11-14
 
 Fixes for rows 17, 18 and 19 of the 2026-11-13 Low-findings triage. One pull request: #3.
