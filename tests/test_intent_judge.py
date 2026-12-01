@@ -298,11 +298,11 @@ class Levels(unittest.TestCase):
         self.assertEqual(ij.level_floor(admin), (None, None))
         with open(admin, "w") as fh:
             json.dump({"VALIDATION_GATE_LEVEL_FLOOR": "Strict"}, fh)
-        os.chmod(admin, 0o644)
+        os.chmod(admin, 0o600)
         self.assertEqual(ij.level_floor(admin), ("strict", "user"))
-        os.chmod(admin, 0o664)
+        os.chmod(admin, 0o620)
         self.assertEqual(ij.level_floor(admin), (None, None), "group-writable admin file is ignored")
-        os.chmod(admin, 0o644)
+        os.chmod(admin, 0o600)
         user_cfg = Path(HOME) / ".claude" / "validation-gate" / "config.json"
         user_cfg.parent.mkdir(parents=True, exist_ok=True)
         user_cfg.write_text(json.dumps({"VALIDATION_GATE_LEVEL_FLOOR": "light"}))
