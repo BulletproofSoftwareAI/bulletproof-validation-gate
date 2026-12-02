@@ -102,7 +102,7 @@ before canceling"*). The gate's internal budget is 90 s, so its `Stop` entry mus
 | Data | Default | When it leaves |
 |------|---------|----------------|
 | Claim + transcript tail → `OLLAMA_URL` | `http://localhost:11434/api/generate` | Only if you point `OLLAMA_URL` at a remote host. |
-| Claim + transcript tail → Anthropic, through your `claude` login | **auto fallback** | Under `VALIDATION_GATE_JUDGE=auto` when Ollama is not running or lacks the model and `claude` is logged in with a Claude subscription; always with `VALIDATION_GATE_JUDGE=claude-cli`. Pin `VALIDATION_GATE_JUDGE=ollama` to prevent it. |
+| Claim + transcript tail → Anthropic, through your `claude` login | **auto fallback** | Under `VALIDATION_GATE_JUDGE=auto` when Ollama is not running or lacks the model and `claude` is logged in with a Claude subscription (never while an administrator's config file is refused: see [Configuration](#configuration)); always with `VALIDATION_GATE_JUDGE=claude-cli`. Pin `VALIDATION_GATE_JUDGE=ollama` to prevent it. |
 | Claim + transcript tail → Anthropic API / an OpenAI-compatible endpoint | **off** | Only with `VALIDATION_GATE_JUDGE=anthropic` / `openai-compatible`, or under `auto` with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. Metered: billed per judged claim. |
 | Claim + transcript tail → cloud CLI (`GEMINI_VERIFIER_CMD`, default `agy`) | **off** | Only with `GEMINI_VERIFIER_CONFIRM=1`, and only for claims the local verifier FAILed. |
 | Subject/body (reason, session id, verdict path) → your notifier | **off** | Only with `VALIDATION_GATE_NOTIFY` set to an executable. |
@@ -130,12 +130,47 @@ If `VALIDATION_GATE_CONFIG` is set but names a missing file, defaults apply and 
 two files are not tried; an open error other than "not found" on file 2 also ends the
 search (the reason is logged).
 
-It must be a JSON object, at most 64 KiB, and not group- or world-writable; anything
-else is ignored and the reason is logged. Values may be strings, numbers or booleans.
+**Locked settings.** The administrator's file (2) may list setting names under
+`"locked"`:
+
+```json
+{
+  "COMPLETION_GATE_FAIL_CLOSED": "1",
+  "VALIDATION_GATE_JUDGE": "ollama",
+  "locked": ["COMPLETION_GATE_FAIL_CLOSED", "VALIDATION_GATE_JUDGE", "VALIDATION_GATE_MAIN",
+             "VALIDATION_GATE_NOTIFY", "GEMINI_VERIFIER_CONFIRM", "GEMINI_VERIFIER_CMD"]
+}
+```
+
+A locked setting takes the admin file's value, or its default when the file gives none,
+whatever the environment (a `settings.json` `env` block included) or another config file
+says. Locking `COMPLETION_GATE_FAIL_CLOSED` also locks its 0.1.x name
+`VALIDATION_GATE_STRICT`. The admin file is read for its locks even when
+`VALIDATION_GATE_CONFIG` names another file, and each value a lock overrides is logged
+(`admin-locked setting <name>: environment value ignored`, or `config file value
+ignored`). A `"locked"` list in any other file is ignored, and so is one in an admin
+file that is refused (see below). The environment-only switches
+(`COMPLETION_GATE_SKIP_HEADLESS`, `VALIDATION_GATE_IN_JUDGE`) cannot be locked. Locks
+bind only where the user cannot write the admin file or the directory holding it (a
+root-owned hardened install); in a plain plugin install the user owns both.
+
+A config file must be a regular file holding a JSON object, at most 64 KiB, and not
+group- or world-writable; anything else is ignored and the reason is logged. Values may
+be strings, numbers or booleans.
 Timeouts are whole seconds from 1 to 3600: a fraction is dropped (`60.5` → 60), a value
 below 1 becomes 1, a value above 3600 becomes 3600, and a value that is not a number (or is
 NaN or infinite) falls back to the default.
 See [`config.example.json`](config.example.json).
+
+**A refused administrator's file does not change the judge.** When `validation-gate.json`
+next to the gates exists but is refused (group- or world-writable, a symlink, not a
+regular file, too large, or not a JSON object), none of its settings or locks apply.
+Then, on every `Stop` the main gate judges, the hook output carries a `systemMessage`
+(shown to the user) naming the file and the reason, and `auto` judges with local Ollama
+only: it does not fall back to the `claude` CLI or to an API, in either gate, so a broken
+admin file cannot send claims off the machine. Without a usable Ollama that is the usual
+verifier ERROR (blocked while `COMPLETION_GATE_FAIL_CLOSED=1`). A backend named in
+`VALIDATION_GATE_JUDGE` is used as named.
 
 ### Judge backend (both gates)
 
@@ -210,6 +245,7 @@ names in a `Location` is never requested. (A `user:password@` part of the `http_
 | `OLLAMA_VERIFIER_KEEP_ALIVE` | `24h` | Ollama `keep_alive`, keeps the model warm. |
 | `COMPLETION_GATE_FAIL_CLOSED` | `1` | Verifier unreachable / timed out / unparseable: `1` blocks the claim (fail **closed**), `0` lets it through (logged, and notified if a notifier is set). |
 | `VALIDATION_GATE_STRICT` | *(unset)* | 0.1.x name for the same switch; read only when `COMPLETION_GATE_FAIL_CLOSED` is not set. |
+| `VALIDATION_GATE_MAIN` | `on` | The main gate's mode, for running it beside another completion gate without judging or blocking a turn twice. `on`: as described here. `shadow`: each claim is judged, logged and recorded as under `on` (the opt-in confirmer included), but the gate never blocks and never runs the notifier; each block it would have made is logged as `shadow: would block — <first line>`, and the hook prints no decision. `off`: every `Stop` passes at once with one log line (`pass-through: VALIDATION_GATE_MAIN=off ...`) and nothing is judged. Any other value runs as `on`, and the log says so. The subagent gate does not read it (its switch is `SUBAGENT_GATE_DISABLED`). |
 | `VALIDATION_GATE_STATE_DIR` | `${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate` | Root for verdicts (`completion/`, `subagent/`) and logs (`completion_gate.log`, `subagent_gate.log`). |
 | `VALIDATION_GATE_VERDICT_DIR` | `<state dir>/completion` | Main-gate verdict directory (0700, files 0600). |
 | `VALIDATION_GATE_LOG` | `<state dir>/completion_gate.log` | Main-gate log file. |
@@ -305,7 +341,7 @@ claim verdicts, would-block turns, and the live gate compared with the intent ju
 | `claude-cli` | `claude -p --model haiku` on your own Claude Code login. A judged claim takes about 10-30 s (CLI start-up plus any managed hooks; 12-28 s measured), within the 60 s backend timeout. | Counts against your Claude subscription's usage limits; no API bill. | Yes, to Anthropic. |
 | `anthropic` | The Anthropic Messages API, key from `ANTHROPIC_API_KEY` (the variable name is configurable). | **Metered**: billed per judged claim (one prompt of a few KB of claim and transcript, plus a one-line reply). | Yes, to Anthropic. |
 | `openai-compatible` | Any `/chat/completions` endpoint. | **Metered** for hosted APIs; free for a local server. | Yes, for hosted APIs. |
-| `auto` (default) | The first usable of: Ollama with the model pulled; the `claude` CLI logged in with a Claude subscription; `anthropic`, then `openai-compatible`, **only** with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. Nothing usable: the claim is blocked (fail closed) with a one-line "Configure a judge backend: ..." message. | Never metered unless you opt in. | Depends on the backend found. |
+| `auto` (default) | The first usable of: Ollama with the model pulled; the `claude` CLI logged in with a Claude subscription; `anthropic`, then `openai-compatible`, **only** with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. While an administrator's config file is refused, Ollama only. Nothing usable: the claim is blocked (fail closed) with a one-line "Configure a judge backend: ..." message. | Never metered unless you opt in. | Depends on the backend found. |
 
 `auto` costs a quick check per judged claim: `GET /api/tags` on Ollama (2 s cap) and, if
 that fails, `claude auth status --json` (local, 5 s cap). Pin a backend to skip it.

@@ -86,16 +86,62 @@ except Exception:  # pragma: no cover - defensive; telemetry is never load-beari
 #   3. ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json (per user)
 # It must be a regular JSON object file, at most 64 KiB, and not group- or
 # world-writable; anything else is ignored (and logged) rather than half-read.
-# _load_config/_setting/_claude_dir are duplicated verbatim in
+# Locked keys: the admin file (2) may list setting names under "locked"; each takes the
+# admin file's value (or its default) over the environment and over any other config
+# file. A "locked" list in any other file is ignored (_load_admin_locks).
+# _load_config/_setting/_claude_dir (and the helpers they use) are duplicated verbatim in
 # subagent_completion_gate.py (that gate must work when this one is absent);
 # tests/test_config.py fails if the two copies drift.
 CONFIG_BASENAME = "validation-gate.json"
 CONFIG_MAX_BYTES = 64 * 1024
+# Locking a key also locks its older names, so a lock cannot be undone through them.
+CONFIG_LOCK_ALIASES = {"COMPLETION_GATE_FAIL_CLOSED": ("VALIDATION_GATE_STRICT",)}
 
 
 def _claude_dir() -> Path:
     v = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(v).expanduser() if v else Path.home() / ".claude"
+
+
+def _read_config_file(path):
+    """(JSON object, problem). (None, None) when the file does not exist. Never raises."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, None
+    except OSError as e:
+        return None, "open failed (%s)" % errno.errorcode.get(e.errno or 0, e.errno)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not a regular file"
+        if st.st_mode & 0o022:
+            return None, "group- or world-writable"
+        if st.st_size > CONFIG_MAX_BYTES:
+            return None, "larger than %d bytes" % CONFIG_MAX_BYTES
+        data = os.read(fd, CONFIG_MAX_BYTES + 1)
+    except OSError as e:
+        return None, "read failed (%s)" % type(e).__name__
+    finally:
+        os.close(fd)
+    try:
+        obj = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None, "not valid JSON"
+    if not isinstance(obj, dict):
+        return None, "not a JSON object"
+    return obj, None
+
+
+def _config_values(obj) -> dict:
+    """The settings in a config object: strings, numbers and booleans, as strings."""
+    out = {}
+    for k, v in obj.items():
+        if isinstance(v, bool):
+            out[k] = "1" if v else "0"
+        elif isinstance(v, (str, int, float)):
+            out[k] = str(v)
+    return out
 
 
 def _load_config():
@@ -108,44 +154,45 @@ def _load_config():
     candidates.append((os.path.join(here, CONFIG_BASENAME), False))
     candidates.append((str(_claude_dir() / "validation-gate" / "config.json"), False))
     for path, required in candidates:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        except FileNotFoundError:
+        obj, problem = _read_config_file(path)
+        if problem is not None:
+            return {}, path, problem
+        if obj is None:
             if required:
                 return {}, path, "not found"
             continue
-        except OSError as e:
-            return {}, path, "open failed (%s)" % errno.errorcode.get(e.errno or 0, e.errno)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return {}, path, "not a regular file"
-            if st.st_mode & 0o022:
-                return {}, path, "group- or world-writable"
-            if st.st_size > CONFIG_MAX_BYTES:
-                return {}, path, "larger than %d bytes" % CONFIG_MAX_BYTES
-            data = os.read(fd, CONFIG_MAX_BYTES + 1)
-        except OSError as e:
-            return {}, path, "read failed (%s)" % type(e).__name__
-        finally:
-            os.close(fd)
-        try:
-            obj = json.loads(data.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, RecursionError):
-            return {}, path, "not valid JSON"
-        if not isinstance(obj, dict):
-            return {}, path, "not a JSON object"
-        out = {}
-        for k, v in obj.items():
-            if isinstance(v, bool):
-                out[k] = "1" if v else "0"
-            elif isinstance(v, (str, int, float)):
-                out[k] = str(v)
-        return out, path, None
+        return _config_values(obj), path, None
     return {}, None, None
 
 
+def _load_admin_locks():
+    """(locked, admin path, problem, lock problem). Never raises.
+
+    locked maps each name in the admin file's "locked" list to the admin file's value
+    for it, or None (the setting's default). Only the admin file next to the gate can
+    lock; it is read for its locks even when VALIDATION_GATE_CONFIG names another file.
+    problem is set when that file exists but is refused (nothing is locked then);
+    lock problem when "locked" is not a list of setting names."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), CONFIG_BASENAME)
+    obj, problem = _read_config_file(path)
+    if obj is None:
+        return {}, path, problem, None
+    names = obj.get("locked", [])
+    if not isinstance(names, list):
+        return {}, path, None, '"locked" is not a list'
+    values = _config_values(obj)
+    locked = {}
+    for name in names:
+        if isinstance(name, str):
+            for n in (name,) + CONFIG_LOCK_ALIASES.get(name, ()):
+                locked[n] = values.get(n)
+    bad = [n for n in names if not isinstance(n, str)]
+    return locked, path, None, ('"locked" holds %d entries that are not names' % len(bad)
+                                if bad else None)
+
+
 _CONFIG, CONFIG_SOURCE, CONFIG_PROBLEM = _load_config()
+_LOCKED, ADMIN_CONFIG_PATH, ADMIN_CONFIG_PROBLEM, LOCK_PROBLEM = _load_admin_locks()
 # Where the block messages tell the user to put a setting: the config file in use, or
 # the per-user default location when no file was loaded.
 CONFIG_HINT_PATH = (CONFIG_SOURCE if CONFIG_SOURCE and CONFIG_PROBLEM is None
@@ -153,6 +200,8 @@ CONFIG_HINT_PATH = (CONFIG_SOURCE if CONFIG_SOURCE and CONFIG_PROBLEM is None
 
 
 def _setting(name: str, default: str) -> str:
+    if name in _LOCKED:
+        return default if _LOCKED[name] is None else _LOCKED[name]
     if name in os.environ:
         return os.environ[name]
     return _CONFIG.get(name, default)
@@ -225,6 +274,21 @@ FAIL_CLOSED_ON_VERIFIER_ERROR = _setting(
     "COMPLETION_GATE_FAIL_CLOSED", _setting("VALIDATION_GATE_STRICT", "1")
 ).lower() not in ("0", "false", "no", "off")
 OLLAMA_KEEP_ALIVE = _setting("OLLAMA_VERIFIER_KEEP_ALIVE", "24h")
+
+# The main gate's mode, so it can run beside another completion gate without judging or
+# blocking the same turn twice. The subagent gate does not read it.
+#   on (default)  as always.
+#   shadow        judge, log and record the verdict as under `on`, but never block and
+#                 never run the notifier: each would-be block is logged as
+#                 "shadow: would block — ..." and the hook prints no decision.
+#   off           pass at once, with one log line; nothing is judged.
+# Any other value runs as `on`, and says so in the log.
+MAIN_MODES = ("on", "shadow", "off")
+MAIN_MODE_SETTING = _setting("VALIDATION_GATE_MAIN", "on").strip().lower()
+MAIN_MODE = MAIN_MODE_SETTING if MAIN_MODE_SETTING in MAIN_MODES else "on"
+# A line shown to the user (the hook output's systemMessage) on a Stop that judges; set
+# only while the administrator's config file is present but refused.
+_USER_NOTICE = None
 
 
 # --- judge backend (0.3.0) ------------------------------------------------------
@@ -697,13 +761,17 @@ def _on_backstop(signum, frame) -> None:
         dl = _MAIN_DL
         reason = "hook budget backstop fired after %.1fs (budget %ss, margin %ss)" % (
             dl.elapsed(), _fmt_s(dl.budget_s), _fmt_s(dl.margin_s))
-        if FAIL_CLOSED_ON_VERIFIER_ERROR:
-            out = json.dumps({"decision": "block",
-                              "reason": _verifier_error_block_text(reason)}) + "\n"
+        obj = {}
+        if FAIL_CLOSED_ON_VERIFIER_ERROR and MAIN_MODE != "shadow":
+            obj = {"decision": "block", "reason": _verifier_error_block_text(reason)}
             note = f"BACKSTOP — {reason} — failing CLOSED"
+        elif FAIL_CLOSED_ON_VERIFIER_ERROR:
+            note = f"BACKSTOP — {reason} — shadow: would block (failing CLOSED), passing through"
         else:
-            out = "{}\n"
             note = f"BACKSTOP — {reason} — COMPLETION_GATE_FAIL_CLOSED=0, passing through"
+        if _USER_NOTICE:
+            obj["systemMessage"] = _USER_NOTICE
+        out = json.dumps(obj) + "\n"
         view = memoryview(out.encode("utf-8"))
         while view:
             try:
@@ -1354,14 +1422,34 @@ def _record_json_skip(claim, session_id, audit) -> bool:
 
 def emit_pass_through() -> None:
     _disarm_backstop()
-    print("{}")
+    print(json.dumps({"systemMessage": _USER_NOTICE}) if _USER_NOTICE else "{}")
     sys.exit(0)
 
 
 def emit_block(reason: str) -> None:
     _disarm_backstop()
-    print(json.dumps({"decision": "block", "reason": reason}))
+    if MAIN_MODE == "shadow":
+        log("shadow: would block — " + (reason.splitlines() or [""])[0])
+        emit_pass_through()
+    out = {"decision": "block", "reason": reason}
+    if _USER_NOTICE:
+        out["systemMessage"] = _USER_NOTICE
+    print(json.dumps(out))
     sys.exit(0)
+
+
+def _set_user_notice(text) -> None:
+    global _USER_NOTICE
+    _USER_NOTICE = text
+
+
+def _notify_main(subject: str, body: str) -> None:
+    """fire_notify for this gate's own outcomes. Not in shadow mode: it blocks nothing,
+    and the other gate it runs beside does the notifying."""
+    if MAIN_MODE == "shadow":
+        log(f"shadow: notifier not run ({subject})")
+        return
+    fire_notify(subject, body, timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S))
 
 
 def fire_notify(subject: str, body: str, timeout_s: float = NOTIFY_TIMEOUT_S) -> None:
@@ -2004,7 +2092,8 @@ def resolve_judge(deadline=None, ollama_model=None, ollama_url=None):
     A metered API is never chosen silently. An OLLAMA_URL with userinfo is an ERROR under
     auto (credential_refusal): nothing is probed, and no other backend is chosen instead.
     A 3xx answer to the /api/tags probe is an ERROR the same way: nothing is followed, and
-    no other backend is chosen instead."""
+    no other backend is chosen instead. While the administrator's config file is present but
+    refused (ADMIN_CONFIG_PROBLEM), auto stops after Ollama: no claude CLI, no API."""
     ollama_model = ollama_model or OLLAMA_MODEL
     ollama_url = ollama_url or OLLAMA_URL
     if JUDGE_SETTING in JUDGE_BACKENDS:
@@ -2029,6 +2118,12 @@ def resolve_judge(deadline=None, ollama_model=None, ollama_url=None):
             # Like a URL with userinfo: an ERROR, and no other backend is chosen instead.
             return None, ("other", why + "; auto does not fall back to another backend")
         notes.append(why)
+    if ADMIN_CONFIG_PROBLEM is not None:
+        # The administrator's file is present but refused, so what it pinned (a local
+        # judge, say) is unknown: auto must not move the claim off the machine instead.
+        notes.append(f"administrator config {ADMIN_CONFIG_PATH} ignored ({ADMIN_CONFIG_PROBLEM}): "
+                     "auto uses only local Ollama until it is fixed")
+        return None, ("other", "no judge backend available (" + "; ".join(notes) + ")")
     t = budget(CLI_PROBE_TIMEOUT_S)
     if t > 0:
         ok, why = claude_cli_status(t)
@@ -2444,6 +2539,12 @@ def main() -> None:
         log("pass-through: COMPLETION_GATE_SKIP_HEADLESS=1 in the environment (unattended "
             "run) — claim not judged")
         emit_pass_through()
+    # VALIDATION_GATE_MAIN=off: another gate judges completion claims (see MAIN_MODES).
+    if MAIN_MODE == "off":
+        log("pass-through: VALIDATION_GATE_MAIN=off (main gate switched off) — claim not judged")
+        emit_pass_through()
+    if MAIN_MODE_SETTING != MAIN_MODE:
+        log(f"VALIDATION_GATE_MAIN={MAIN_MODE_SETTING!r} is not on, shadow or off; running as on")
     try:
         raw = sys.stdin.read()
     except Exception:
@@ -2471,6 +2572,13 @@ def main() -> None:
 
     if CONFIG_PROBLEM is not None:
         log(f"config file {CONFIG_SOURCE} ignored: {CONFIG_PROBLEM}")
+    if LOCK_PROBLEM is not None:
+        log(f"config file {ADMIN_CONFIG_PATH}: {LOCK_PROBLEM}; those entries lock nothing")
+    for name in sorted(_LOCKED):
+        if name in os.environ:
+            log(f"admin-locked setting {name}: environment value ignored")
+        if name in _CONFIG and os.path.realpath(CONFIG_SOURCE) != os.path.realpath(ADMIN_CONFIG_PATH):
+            log(f"admin-locked setting {name}: config file value ignored")
 
     # If this is already a continuation triggered by a prior block, do not block again.
     transcript_path_early = data.get("transcript_path", "")
@@ -2543,6 +2651,17 @@ def main() -> None:
     claim_for_verifier = claim_excerpt(claim)
     transcript_excerpt = read_transcript_tail(transcript_path)
 
+    # An administrator's config file that is present but refused: its settings and locks
+    # are off and `auto` stays on local Ollama (resolve_judge). Say so on every judged Stop.
+    if ADMIN_CONFIG_PROBLEM is not None:
+        log(f"administrator config {ADMIN_CONFIG_PATH} ignored: {ADMIN_CONFIG_PROBLEM} "
+            f"(its locks do not apply; auto judges with local Ollama only)")
+        _set_user_notice(
+            f"validation-gate: the administrator config {ADMIN_CONFIG_PATH} is ignored "
+            f"({ADMIN_CONFIG_PROBLEM}). Its settings and locks do not apply, and an `auto` "
+            f"judge uses local Ollama only. Fix the file (a regular JSON file, not group- or "
+            f"world-writable) or remove it.")
+
     backend, problem = resolve_judge_guarded(_MAIN_DL)
     if backend is None:
         log(f"Completion language detected — no judge backend: {problem[1]} (session={session_id})")
@@ -2604,11 +2723,10 @@ def main() -> None:
         log(f"Verifier unavailable — failing CLOSED (session={session_id})")
         # The notification must describe what the gate actually did (0.1.x fix
         # 9f6946c): here it BLOCKED.
-        fire_notify(
+        _notify_main(
             "Completion claim gate: VERIFIER DOWN",
             f"{reason}\nSession: {session_id}\nGate failed closed and BLOCKED the turn; "
             f"the claim was not verified.",
-            timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S),
         )
         emit_block(_verifier_error_block_text(
             reason, verdict.get("error_kind", "other"), verdict.get("timeout_s"), backend))
@@ -2617,11 +2735,10 @@ def main() -> None:
         # Fail-open mode: let the turn through, but never silently -- a dead gate
         # must not be mistaken for a clean run.
         log(f"Verifier unavailable — COMPLETION_GATE_FAIL_CLOSED=0, passing through (session={session_id})")
-        fire_notify(
+        _notify_main(
             "Completion claim gate: VERIFIER DOWN",
             f"{reason}\nSession: {session_id}\nThe gate let the turn through because "
             f"COMPLETION_GATE_FAIL_CLOSED=0; the claim was not verified.",
-            timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S),
         )
         emit_pass_through()
 
@@ -2664,10 +2781,9 @@ def main() -> None:
                 log(f"Gemini unavailable — falling back to local FAIL (session={session_id})")
             reason = g.get("reason") or reason if gv == "FAIL" else reason
         # Optional notification (only if VALIDATION_GATE_NOTIFY is configured).
-        fire_notify(
+        _notify_main(
             "Completion claim gate: FAIL",
             f"Reason: {reason}\nSession: {session_id}\nVerdict log: {verdict_path}",
-            timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S),
         )
         # Block the stop and force me to address the missing evidence.
         block_msg = (

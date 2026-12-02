@@ -52,6 +52,23 @@ fails any check is ignored as a whole and one line naming the reason is written 
 gate log (`config file <path> ignored: <reason>`). Values may be strings, numbers or
 booleans (`true` → `"1"`, `false` → `"0"`).
 
+**Locked settings.** `validation-gate.json` next to the gates (and only that file) may
+list setting names under `"locked"`, for example
+`"locked": ["COMPLETION_GATE_FAIL_CLOSED", "VALIDATION_GATE_JUDGE", "VALIDATION_GATE_NOTIFY"]`.
+For a locked setting the order above does not apply: it takes the admin file's value, or
+its default when the file gives none, and the environment (a `settings.json` `env` block
+included) and any other config file are ignored for it. The admin file is read for its
+locks even when `VALIDATION_GATE_CONFIG` names another file. Locking
+`COMPLETION_GATE_FAIL_CLOSED` also locks `VALIDATION_GATE_STRICT`. Each overridden value
+is logged (`admin-locked setting <name>: environment value ignored`). Locks bind only when
+the user cannot write the file or its directory: keep both root-owned.
+
+**A refused admin file.** If `validation-gate.json` next to the gates exists but fails a
+check, nothing in it applies, locks included. The main gate then shows the user a
+`systemMessage` naming the file and the reason on every `Stop` it judges, and `auto`
+judges with local Ollama only (no `claude` CLI, no API) in both gates until the file is
+fixed or removed.
+
 Three settings are environment-only: `VALIDATION_GATE_CONFIG`, `CLAUDE_CONFIG_DIR`, and
 `COMPLETION_GATE_SKIP_HEADLESS` (a per-process switch for unattended runs; never a file
 key, so it cannot disable the gate globally by accident).

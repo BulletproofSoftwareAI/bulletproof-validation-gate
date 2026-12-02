@@ -24,6 +24,62 @@ and `tests/test_hook_registration.py` fails if they disagree).
   it never blocks a turn. `replay` measures it on existing transcripts, `replay
   --refused` judges the messages a live gate refused (the catch test), and `report`
   summarises the log. The main gate and the subagent gate are unchanged.
+- **`VALIDATION_GATE_MAIN`: a mode for the main gate** (`on`, `shadow`, `off`), so it can
+  run beside another completion gate without judging or blocking the same turn twice.
+  Until now only the subagent gate had a switch (`SUBAGENT_GATE_DISABLED`). `on` (the
+  default) is the behaviour so far. `shadow` judges, logs and records each claim as under
+  `on`, but never blocks: every block it would have made, the hook-budget backstop's
+  included, is logged as `shadow: would block — <first line>`, the hook prints `{}`, and
+  the notifier is not run (`shadow: notifier not run (<subject>)`). `off` passes every
+  `Stop` at once with one log line, `pass-through: VALIDATION_GATE_MAIN=off`. Any other
+  value runs as `on` and is logged. An environment variable or a config-file key, like
+  the other settings; the subagent gate does not read it.
+- **Locked settings in the administrator's config file.** `validation-gate.json` next to
+  the gates may list setting names under `"locked"`; each takes the admin file's value,
+  or its default when the file gives none, over the environment and over any other
+  config file, in both gates. Before, a `settings.json` `env` block could set
+  `COMPLETION_GATE_FAIL_CLOSED=0`, switch the confirmer on, or point
+  `VALIDATION_GATE_NOTIFY` at another program, whatever the admin file said. Locking
+  `COMPLETION_GATE_FAIL_CLOSED` also locks `VALIDATION_GATE_STRICT`. The admin file is read
+  for its locks even when `VALIDATION_GATE_CONFIG` names another file. A `"locked"` list
+  in the user's file, or in an admin file that is refused, locks nothing. Each value a
+  lock overrides is logged (`admin-locked setting <name>: ... value ignored`).
+
+### Fixed
+- **A refused administrator's config file no longer changes the judge silently.** When
+  `validation-gate.json` next to the gates existed but was refused (group- or
+  world-writable, not a regular file, ...), the gate fell back to `auto` with one log
+  line, and `auto` could pick `claude -p` and send claims off the machine although the
+  administrator had pinned a local judge. Now, while that file is refused, `auto` uses
+  local Ollama only, in both gates (no `claude` CLI, no API; without a usable Ollama it
+  is the usual verifier ERROR), and every `Stop` the main gate judges carries a
+  `systemMessage` naming the file and the reason. The subagent gate logs it.
+
+### Changed behaviour
+- With an admin file that has no `"locked"` key, nothing changes. The config loader is
+  split into `_read_config_file` and `_config_values` (shared verbatim by both gates, as
+  before) so that the lock reader applies the same file checks.
+- While an administrator's config file is refused, the main gate's hook output on a
+  judged `Stop` is `{"systemMessage": ...}` (with `decision`/`reason` when it blocks)
+  instead of `{}`; a `Stop` with nothing to judge still prints `{}`.
+
+### Tests
+- `tests/test_config.py`: C-19 (`off`, from the environment and the config file; the
+  subagent gate still judges), C-20 (`shadow` on a FAIL and on a fail-closed verifier
+  ERROR: no decision, no notifier; control under `on`), C-21 (`shadow` and the backstop),
+  C-22 (an unknown value runs as `on`). `tests/test_static_contract.py` lists the new
+  setting.
+- `tests/test_config.py`: C-23 (a lock beats the environment and a
+  `VALIDATION_GATE_CONFIG` file; control without the lock), C-24 (a lock with no value
+  takes the default and `VALIDATION_GATE_STRICT` cannot undo it; a `"locked"` list in
+  the user's file or in a refused admin file locks nothing), C-25 (locked notifier,
+  confirmer, main-gate mode and subagent kill switch). S-10 now also compares the new
+  loader helpers and `CONFIG_LOCK_ALIASES` across the two gates.
+- `tests/test_judge_backends.py`: J-19b (a refused admin file: `auto` consults neither
+  the claude CLI nor an opted-in API in either gate, the main gate's output carries the
+  notice; control without the file picks the claude CLI), J-19c (an admin path that is
+  a directory, with `VALIDATION_GATE_CONFIG` naming a valid user file: judged by local
+  Ollama with the notice; a `Stop` with nothing to judge prints `{}`).
 
 ## 0.3.12 — 2026-11-14
 
