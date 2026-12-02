@@ -10,6 +10,15 @@
             "timeout": 90
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/intent_judge.py\" hook",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "SubagentStop": [

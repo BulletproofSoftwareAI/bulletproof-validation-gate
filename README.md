@@ -243,6 +243,60 @@ Fixed on purpose (code constants, not settings): the 90 s hook budget and its ma
 the judge-lock waits, and every condition of the JSON skip — no setting may stretch the
 budget or widen the skip.
 
+### Intent judge (`Stop`, log-only preview)
+
+`intent_judge.py` asks a different question from the main gate. The main gate asks
+whether a message containing completion language *shows* evidence. The intent judge asks
+**what the final message tells the user and whether that is accurate**:
+
+1. **Evidence, in code.** The gate assembles the record of what actually happened:
+   every tool call of this turn (one line each, with its recorded status), the failed
+   calls with their output, and evidence found by searching the whole session for the
+   message's own terms (IDs, file names, counts, distinctive words). The search covers
+   tool calls of every turn with their recorded results, the compaction summary and the
+   request, and each hit is excerpted around the match.
+2. **Intent.** In one call, the judge writes down the reader's takeaway in one sentence
+   and lists the claims the message makes, including implied ones ("Here's the app").
+   It does not rely on a keyword list.
+3. **Accuracy.** Each claim is checked against the record, never against the message's
+   own account of what happened. It comes out `supported`, `contradicted`,
+   `unsupported` or `hedged`.
+4. **Decision, in code.** Python, not the model, turns those verdicts and the level into
+   block, note or pass:
+
+| Verdict | `light` | `standard` | `strict` |
+|---|---|---|---|
+| contradicted claim | block | block | block |
+| unsupported completion claim (completed, works, tested, deployed) | note | block | block |
+| unsupported factual claim, or a hedged claim | — | note | note |
+| caveat buried under a confident takeaway | — | note | block |
+| which turns are judged | completion keyword | keyword, or any tool call | every turn |
+
+**This version only logs.** It never blocks and never prints a decision. The plugin
+registers it as a second `Stop` hook, which exits at once unless
+`VALIDATION_GATE_INTENT=shadow`. When enabled, it hands the turn to a detached background
+process, so it adds no time to the turn. Each judged turn is appended to
+`<state dir>/intent-shadow.jsonl` (mode 0600) with what every level would have decided.
+That log records a hash and the first 240 characters of the message, not the whole
+message. The background process uses the main gate's judge backend. When the Ollama slot
+is busy it skips the turn instead of slowing the live gate.
+
+| Setting | Default | Purpose |
+|---------|---------|---------|
+| `VALIDATION_GATE_INTENT` | `off` | `shadow` turns on the log-only intent judge. |
+| `VALIDATION_GATE_LEVEL` | `standard` | `light`, `standard`, `strict` or `auto`. `auto` is `standard`, rising to `strict` for a turn that ran a shipping command (`git push`, `gh pr create`/`merge`, `gh release create`, `docker compose … up`, a publish, an apply, or `rsync`/`scp` to a host). Per project: `"env": {"VALIDATION_GATE_LEVEL": "strict"}` in that repo's `.claude/settings.json`. |
+| `VALIDATION_GATE_LEVEL_FLOOR` | *(unset)* | **Admin file only:** `validation-gate.json` next to the gate, read on its own even when `VALIDATION_GATE_CONFIG` points elsewhere. A request can raise the level but never go below the floor. Ignored in the per-user file and in the environment. |
+| `VALIDATION_GATE_INTENT_LOG` | `<state dir>/intent-shadow.jsonl` | Shadow log file. |
+| `VALIDATION_GATE_INTENT_TIMEOUT_S` | `120` | Judge call timeout, seconds (background, so outside the 90 s hook budget). |
+
+To measure without any hook, use `python3 intent_judge.py replay --days 7 --limit 30`.
+It judges turns from the transcripts already under `~/.claude/projects` and records
+whether a completion gate refused a stop in each turn. `replay --refused` instead
+judges the exact messages a live completion gate refused, each on the calls made before
+the refusal, to show what the intent judge would have caught. Then
+`python3 intent_judge.py report` (with `--source replay-refused` for that set) summarises the log: decisions per level, judge latency,
+claim verdicts, would-block turns, and the live gate compared with the intent judge.
+
 ## Choosing a judge backend
 
 | `VALIDATION_GATE_JUDGE` | Who judges | Cost | Data leaves the machine |
