@@ -226,6 +226,18 @@ FAIL_CLOSED_ON_VERIFIER_ERROR = _setting(
 ).lower() not in ("0", "false", "no", "off")
 OLLAMA_KEEP_ALIVE = _setting("OLLAMA_VERIFIER_KEEP_ALIVE", "24h")
 
+# The main gate's mode, so it can run beside another completion gate without judging or
+# blocking the same turn twice. The subagent gate does not read it.
+#   on (default)  as always.
+#   shadow        judge, log and record the verdict as under `on`, but never block and
+#                 never run the notifier: each would-be block is logged as
+#                 "shadow: would block — ..." and the hook prints no decision.
+#   off           pass at once, with one log line; nothing is judged.
+# Any other value runs as `on`, and says so in the log.
+MAIN_MODES = ("on", "shadow", "off")
+MAIN_MODE_SETTING = _setting("VALIDATION_GATE_MAIN", "on").strip().lower()
+MAIN_MODE = MAIN_MODE_SETTING if MAIN_MODE_SETTING in MAIN_MODES else "on"
+
 
 # --- judge backend (0.3.0) ------------------------------------------------------
 #
@@ -697,10 +709,13 @@ def _on_backstop(signum, frame) -> None:
         dl = _MAIN_DL
         reason = "hook budget backstop fired after %.1fs (budget %ss, margin %ss)" % (
             dl.elapsed(), _fmt_s(dl.budget_s), _fmt_s(dl.margin_s))
-        if FAIL_CLOSED_ON_VERIFIER_ERROR:
+        if FAIL_CLOSED_ON_VERIFIER_ERROR and MAIN_MODE != "shadow":
             out = json.dumps({"decision": "block",
                               "reason": _verifier_error_block_text(reason)}) + "\n"
             note = f"BACKSTOP — {reason} — failing CLOSED"
+        elif FAIL_CLOSED_ON_VERIFIER_ERROR:
+            out = "{}\n"
+            note = f"BACKSTOP — {reason} — shadow: would block (failing CLOSED), passing through"
         else:
             out = "{}\n"
             note = f"BACKSTOP — {reason} — COMPLETION_GATE_FAIL_CLOSED=0, passing through"
@@ -1360,8 +1375,20 @@ def emit_pass_through() -> None:
 
 def emit_block(reason: str) -> None:
     _disarm_backstop()
+    if MAIN_MODE == "shadow":
+        log("shadow: would block — " + (reason.splitlines() or [""])[0])
+        emit_pass_through()
     print(json.dumps({"decision": "block", "reason": reason}))
     sys.exit(0)
+
+
+def _notify_main(subject: str, body: str) -> None:
+    """fire_notify for this gate's own outcomes. Not in shadow mode: it blocks nothing,
+    and the other gate it runs beside does the notifying."""
+    if MAIN_MODE == "shadow":
+        log(f"shadow: notifier not run ({subject})")
+        return
+    fire_notify(subject, body, timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S))
 
 
 def fire_notify(subject: str, body: str, timeout_s: float = NOTIFY_TIMEOUT_S) -> None:
@@ -2444,6 +2471,12 @@ def main() -> None:
         log("pass-through: COMPLETION_GATE_SKIP_HEADLESS=1 in the environment (unattended "
             "run) — claim not judged")
         emit_pass_through()
+    # VALIDATION_GATE_MAIN=off: another gate judges completion claims (see MAIN_MODES).
+    if MAIN_MODE == "off":
+        log("pass-through: VALIDATION_GATE_MAIN=off (main gate switched off) — claim not judged")
+        emit_pass_through()
+    if MAIN_MODE_SETTING != MAIN_MODE:
+        log(f"VALIDATION_GATE_MAIN={MAIN_MODE_SETTING!r} is not on, shadow or off; running as on")
     try:
         raw = sys.stdin.read()
     except Exception:
@@ -2604,11 +2637,10 @@ def main() -> None:
         log(f"Verifier unavailable — failing CLOSED (session={session_id})")
         # The notification must describe what the gate actually did (0.1.x fix
         # 9f6946c): here it BLOCKED.
-        fire_notify(
+        _notify_main(
             "Completion claim gate: VERIFIER DOWN",
             f"{reason}\nSession: {session_id}\nGate failed closed and BLOCKED the turn; "
             f"the claim was not verified.",
-            timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S),
         )
         emit_block(_verifier_error_block_text(
             reason, verdict.get("error_kind", "other"), verdict.get("timeout_s"), backend))
@@ -2617,11 +2649,10 @@ def main() -> None:
         # Fail-open mode: let the turn through, but never silently -- a dead gate
         # must not be mistaken for a clean run.
         log(f"Verifier unavailable — COMPLETION_GATE_FAIL_CLOSED=0, passing through (session={session_id})")
-        fire_notify(
+        _notify_main(
             "Completion claim gate: VERIFIER DOWN",
             f"{reason}\nSession: {session_id}\nThe gate let the turn through because "
             f"COMPLETION_GATE_FAIL_CLOSED=0; the claim was not verified.",
-            timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S),
         )
         emit_pass_through()
 
@@ -2664,10 +2695,9 @@ def main() -> None:
                 log(f"Gemini unavailable — falling back to local FAIL (session={session_id})")
             reason = g.get("reason") or reason if gv == "FAIL" else reason
         # Optional notification (only if VALIDATION_GATE_NOTIFY is configured).
-        fire_notify(
+        _notify_main(
             "Completion claim gate: FAIL",
             f"Reason: {reason}\nSession: {session_id}\nVerdict log: {verdict_path}",
-            timeout_s=_MAIN_DL.clamp(NOTIFY_TIMEOUT_S, NOTIFY_TAIL_S),
         )
         # Block the stop and force me to address the missing evidence.
         block_msg = (

@@ -249,6 +249,66 @@ class Config(H.GateTestCase):
             self.assertNotIn(injected, prompt)
         self.assertNotIn(injected, self.log("subagent_gate.log"))
 
+    # --- the main gate's mode: VALIDATION_GATE_MAIN = on | shadow | off ----------------------
+
+    def test_C_19(self):
+        """off: the main gate passes at once, judges nothing and writes one log line, from
+        the environment and from the config file. The subagent gate is not affected."""
+        srv = self.ollama("FAIL")
+        a = self.run_main(H.PROSE, srv.url, sid="c19-a", env_extra={"VALIDATION_GATE_MAIN": "off"})
+        self.assertEqual((a.decision, a.stdout.strip()), ("pass", "{}"))
+        self.user_config({"VALIDATION_GATE_MAIN": "off"})
+        b = self.run_main(H.PROSE, srv.url, sid="c19-b")
+        self.assertEqual((b.decision, b.stdout.strip()), ("pass", "{}"))
+        self.assertEqual(srv.count, 0)
+        self.assertEqual(H.verdict_files(self.home, "completion"), [])
+        self.assertEqual(self.log().count("pass-through: VALIDATION_GATE_MAIN=off"), 2)
+        c = self.run_sub(H.PROSE, srv.url, sid="c19-c", env_extra={"VALIDATION_GATE_MAIN": "off"})
+        self.assertEqual(c.decision, "block")
+        self.assertEqual(srv.count, 1)
+
+    def test_C_20(self):
+        """shadow: judged, logged and recorded as under `on`, but the hook prints no
+        decision and runs no notifier -- for a FAIL and for a fail-closed verifier ERROR.
+        Control: the same claim under `on` blocks and notifies."""
+        srv = self.ollama("FAIL")
+        env = self.notify_env(VALIDATION_GATE_MAIN="shadow")
+        a = self.run_main(H.PROSE, srv.url, sid="c20-a", env_extra=env)
+        self.assertEqual((a.decision, a.stdout.strip()), ("pass", "{}"))
+        self.assertEqual(srv.count, 1)
+        self.assertEqual(H.latest_verdict(self.home, "completion")["verdict"]["verdict"], "FAIL")
+        self.assertIn("Verdict=FAIL", self.log())
+        self.assertIn("shadow: would block — COMPLETION-CLAIM GATE refused this turn's done-claim",
+                      self.log())
+        b = self.run_main(H.PROSE, H.free_port_url(), sid="c20-b", env_extra=env)
+        self.assertEqual((b.decision, b.stdout.strip()), ("pass", "{}"))
+        self.assertIn("shadow: would block — COMPLETION-CLAIM GATE could not verify", self.log())
+        notify_log = os.path.join(self.home, "notify.log")
+        self.assertFalse(os.path.exists(notify_log), "a shadow run ran the notifier")
+        c = self.run_main(H.PROSE, srv.url, sid="c20-c", env_extra=self.notify_env())
+        self.assertEqual(c.decision, "block")
+        self.assertTrue(os.path.exists(notify_log))
+
+    def test_C_21(self):
+        """shadow: the hook-budget backstop does not block either."""
+        srv = self.ollama("trickle")
+        code = self.gate_code("completion_claim_gate",
+                              "g._MAIN_DL = g._Deadline(g.time.monotonic(), budget_s=20, "
+                              "margin_s=1); g.main()")
+        run = self.run_main(H.PROSE, srv.url, sid="c21", code=code,
+                            env_extra={"VALIDATION_GATE_MAIN": "shadow"})
+        self.assertEqual((run.decision, run.stdout.strip()), ("pass", "{}"))
+        self.assertIn("BACKSTOP —", self.log())
+        self.assertIn("shadow: would block", self.log())
+
+    def test_C_22(self):
+        """An unknown VALIDATION_GATE_MAIN value runs the gate as `on`, and says so."""
+        srv = self.ollama("FAIL")
+        run = self.run_main(H.PROSE, srv.url, sid="c22", env_extra={"VALIDATION_GATE_MAIN": "maybe"})
+        self.assertJudgedBlock(run, srv)
+        self.assertIn("VALIDATION_GATE_MAIN='maybe' is not on, shadow or off; running as on",
+                      self.log())
+
 
 if __name__ == "__main__":
     unittest.main()

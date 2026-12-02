@@ -210,6 +210,7 @@ names in a `Location` is never requested. (A `user:password@` part of the `http_
 | `OLLAMA_VERIFIER_KEEP_ALIVE` | `24h` | Ollama `keep_alive`, keeps the model warm. |
 | `COMPLETION_GATE_FAIL_CLOSED` | `1` | Verifier unreachable / timed out / unparseable: `1` blocks the claim (fail **closed**), `0` lets it through (logged, and notified if a notifier is set). |
 | `VALIDATION_GATE_STRICT` | *(unset)* | 0.1.x name for the same switch; read only when `COMPLETION_GATE_FAIL_CLOSED` is not set. |
+| `VALIDATION_GATE_MAIN` | `on` | The main gate's mode, for running it beside another completion gate without judging or blocking a turn twice. `on`: as described here. `shadow`: each claim is judged, logged and recorded as under `on` (the opt-in confirmer included), but the gate never blocks and never runs the notifier; each block it would have made is logged as `shadow: would block — <first line>`, and the hook prints no decision. `off`: every `Stop` passes at once with one log line (`pass-through: VALIDATION_GATE_MAIN=off ...`) and nothing is judged. Any other value runs as `on`, and the log says so. The subagent gate does not read it (its switch is `SUBAGENT_GATE_DISABLED`). |
 | `VALIDATION_GATE_STATE_DIR` | `${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate` | Root for verdicts (`completion/`, `subagent/`) and logs (`completion_gate.log`, `subagent_gate.log`). |
 | `VALIDATION_GATE_VERDICT_DIR` | `<state dir>/completion` | Main-gate verdict directory (0700, files 0600). |
 | `VALIDATION_GATE_LOG` | `<state dir>/completion_gate.log` | Main-gate log file. |

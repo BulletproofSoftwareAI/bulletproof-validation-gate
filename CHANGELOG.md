@@ -24,6 +24,23 @@ and `tests/test_hook_registration.py` fails if they disagree).
   it never blocks a turn. `replay` measures it on existing transcripts, `replay
   --refused` judges the messages a live gate refused (the catch test), and `report`
   summarises the log. The main gate and the subagent gate are unchanged.
+- **`VALIDATION_GATE_MAIN`: a mode for the main gate** (`on`, `shadow`, `off`), so it can
+  run beside another completion gate without judging or blocking the same turn twice.
+  Until now only the subagent gate had a switch (`SUBAGENT_GATE_DISABLED`). `on` (the
+  default) is the behaviour so far. `shadow` judges, logs and records each claim as under
+  `on`, but never blocks: every block it would have made, the hook-budget backstop's
+  included, is logged as `shadow: would block — <first line>`, the hook prints `{}`, and
+  the notifier is not run (`shadow: notifier not run (<subject>)`). `off` passes every
+  `Stop` at once with one log line, `pass-through: VALIDATION_GATE_MAIN=off`. Any other
+  value runs as `on` and is logged. An environment variable or a config-file key, like
+  the other settings; the subagent gate does not read it.
+
+### Tests
+- `tests/test_config.py`: C-19 (`off`, from the environment and the config file; the
+  subagent gate still judges), C-20 (`shadow` on a FAIL and on a fail-closed verifier
+  ERROR: no decision, no notifier; control under `on`), C-21 (`shadow` and the backstop),
+  C-22 (an unknown value runs as `on`). `tests/test_static_contract.py` lists the new
+  setting.
 
 ## 0.3.12 — 2026-11-14
 
