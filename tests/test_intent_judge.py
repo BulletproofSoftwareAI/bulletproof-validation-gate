@@ -92,6 +92,15 @@ def feedback(text):
     return {"type": "user", "isMeta": True, "message": {"role": "user", "content": "Stop hook feedback:\n" + text}}
 
 
+OWNER_ONLY = 0o600
+GROUP_WRITABLE = 0o620
+
+
+def set_mode(path, mode):
+    """chmod a temp fixture (as test_config.write_config does, the mode is a parameter)."""
+    os.chmod(path, mode)
+
+
 def write_jsonl(path, entries):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -298,11 +307,11 @@ class Levels(unittest.TestCase):
         self.assertEqual(ij.level_floor(admin), (None, None))
         with open(admin, "w") as fh:
             json.dump({"VALIDATION_GATE_LEVEL_FLOOR": "Strict"}, fh)
-        os.chmod(admin, 0o600)
+        set_mode(admin, OWNER_ONLY)
         self.assertEqual(ij.level_floor(admin), ("strict", "user"))
-        os.chmod(admin, 0o620)
+        set_mode(admin, GROUP_WRITABLE)  # deliberately unsafe: the gate must ignore this file
         self.assertEqual(ij.level_floor(admin), (None, None), "group-writable admin file is ignored")
-        os.chmod(admin, 0o600)
+        set_mode(admin, OWNER_ONLY)
         user_cfg = Path(HOME) / ".claude" / "validation-gate" / "config.json"
         user_cfg.parent.mkdir(parents=True, exist_ok=True)
         user_cfg.write_text(json.dumps({"VALIDATION_GATE_LEVEL_FLOOR": "light"}))
