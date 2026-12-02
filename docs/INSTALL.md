@@ -89,7 +89,8 @@ clears the environment. Then:
 - Put settings in `validation-gate.json` **next to the gate scripts** (root-owned, so
   the session being gated cannot edit it). It wins over the user's
   `~/.claude/validation-gate/config.json`, because only the first config file found is
-  read.
+  read. List the settings the environment must not change under `"locked"` (README
+  "Configuration").
 - Pass the variables your judge backend needs:
 
   | Backend | The launcher must pass | Notes |

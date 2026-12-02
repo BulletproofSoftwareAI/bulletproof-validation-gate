@@ -252,11 +252,12 @@ class StaticContract(unittest.TestCase):
         mtree, stree = ast.parse(mt), ast.parse(st)
         # Shared verbatim: the config loader (the subagent gate must work without the
         # main gate) and the private-write / logging idioms.
-        for name in ("_claude_dir", "_load_config", "_setting", "_write_private", "log",
+        for name in ("_claude_dir", "_read_config_file", "_config_values", "_load_config",
+                     "_load_admin_locks", "_setting", "_write_private", "log",
                      "_log_nonblocking"):
             self.assertEqual(ast.get_source_segment(st, top_def(stree, name)),
                              ast.get_source_segment(mt, top_def(mtree, name)), name)
-        for name in ("CONFIG_BASENAME", "CONFIG_MAX_BYTES"):
+        for name in ("CONFIG_BASENAME", "CONFIG_MAX_BYTES", "CONFIG_LOCK_ALIASES"):
             self.assertEqual(ast.get_source_segment(st, module_value(stree, name)),
                              ast.get_source_segment(mt, module_value(mtree, name)), name)
         # Both prompts fence the judged text with a per-call nonce and declare it data.

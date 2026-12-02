@@ -86,16 +86,62 @@ except Exception:  # pragma: no cover - defensive; telemetry is never load-beari
 #   3. ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json (per user)
 # It must be a regular JSON object file, at most 64 KiB, and not group- or
 # world-writable; anything else is ignored (and logged) rather than half-read.
-# _load_config/_setting/_claude_dir are duplicated verbatim in
+# Locked keys: the admin file (2) may list setting names under "locked"; each takes the
+# admin file's value (or its default) over the environment and over any other config
+# file. A "locked" list in any other file is ignored (_load_admin_locks).
+# _load_config/_setting/_claude_dir (and the helpers they use) are duplicated verbatim in
 # subagent_completion_gate.py (that gate must work when this one is absent);
 # tests/test_config.py fails if the two copies drift.
 CONFIG_BASENAME = "validation-gate.json"
 CONFIG_MAX_BYTES = 64 * 1024
+# Locking a key also locks its older names, so a lock cannot be undone through them.
+CONFIG_LOCK_ALIASES = {"COMPLETION_GATE_FAIL_CLOSED": ("VALIDATION_GATE_STRICT",)}
 
 
 def _claude_dir() -> Path:
     v = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(v).expanduser() if v else Path.home() / ".claude"
+
+
+def _read_config_file(path):
+    """(JSON object, problem). (None, None) when the file does not exist. Never raises."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, None
+    except OSError as e:
+        return None, "open failed (%s)" % errno.errorcode.get(e.errno or 0, e.errno)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not a regular file"
+        if st.st_mode & 0o022:
+            return None, "group- or world-writable"
+        if st.st_size > CONFIG_MAX_BYTES:
+            return None, "larger than %d bytes" % CONFIG_MAX_BYTES
+        data = os.read(fd, CONFIG_MAX_BYTES + 1)
+    except OSError as e:
+        return None, "read failed (%s)" % type(e).__name__
+    finally:
+        os.close(fd)
+    try:
+        obj = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None, "not valid JSON"
+    if not isinstance(obj, dict):
+        return None, "not a JSON object"
+    return obj, None
+
+
+def _config_values(obj) -> dict:
+    """The settings in a config object: strings, numbers and booleans, as strings."""
+    out = {}
+    for k, v in obj.items():
+        if isinstance(v, bool):
+            out[k] = "1" if v else "0"
+        elif isinstance(v, (str, int, float)):
+            out[k] = str(v)
+    return out
 
 
 def _load_config():
@@ -108,44 +154,45 @@ def _load_config():
     candidates.append((os.path.join(here, CONFIG_BASENAME), False))
     candidates.append((str(_claude_dir() / "validation-gate" / "config.json"), False))
     for path, required in candidates:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        except FileNotFoundError:
+        obj, problem = _read_config_file(path)
+        if problem is not None:
+            return {}, path, problem
+        if obj is None:
             if required:
                 return {}, path, "not found"
             continue
-        except OSError as e:
-            return {}, path, "open failed (%s)" % errno.errorcode.get(e.errno or 0, e.errno)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return {}, path, "not a regular file"
-            if st.st_mode & 0o022:
-                return {}, path, "group- or world-writable"
-            if st.st_size > CONFIG_MAX_BYTES:
-                return {}, path, "larger than %d bytes" % CONFIG_MAX_BYTES
-            data = os.read(fd, CONFIG_MAX_BYTES + 1)
-        except OSError as e:
-            return {}, path, "read failed (%s)" % type(e).__name__
-        finally:
-            os.close(fd)
-        try:
-            obj = json.loads(data.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, RecursionError):
-            return {}, path, "not valid JSON"
-        if not isinstance(obj, dict):
-            return {}, path, "not a JSON object"
-        out = {}
-        for k, v in obj.items():
-            if isinstance(v, bool):
-                out[k] = "1" if v else "0"
-            elif isinstance(v, (str, int, float)):
-                out[k] = str(v)
-        return out, path, None
+        return _config_values(obj), path, None
     return {}, None, None
 
 
+def _load_admin_locks():
+    """(locked, admin path, problem, lock problem). Never raises.
+
+    locked maps each name in the admin file's "locked" list to the admin file's value
+    for it, or None (the setting's default). Only the admin file next to the gate can
+    lock; it is read for its locks even when VALIDATION_GATE_CONFIG names another file.
+    problem is set when that file exists but is refused (nothing is locked then);
+    lock problem when "locked" is not a list of setting names."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), CONFIG_BASENAME)
+    obj, problem = _read_config_file(path)
+    if obj is None:
+        return {}, path, problem, None
+    names = obj.get("locked", [])
+    if not isinstance(names, list):
+        return {}, path, None, '"locked" is not a list'
+    values = _config_values(obj)
+    locked = {}
+    for name in names:
+        if isinstance(name, str):
+            for n in (name,) + CONFIG_LOCK_ALIASES.get(name, ()):
+                locked[n] = values.get(n)
+    bad = [n for n in names if not isinstance(n, str)]
+    return locked, path, None, ('"locked" holds %d entries that are not names' % len(bad)
+                                if bad else None)
+
+
 _CONFIG, CONFIG_SOURCE, CONFIG_PROBLEM = _load_config()
+_LOCKED, ADMIN_CONFIG_PATH, ADMIN_CONFIG_PROBLEM, LOCK_PROBLEM = _load_admin_locks()
 # Where the block messages tell the user to put a setting: the config file in use, or
 # the per-user default location when no file was loaded.
 CONFIG_HINT_PATH = (CONFIG_SOURCE if CONFIG_SOURCE and CONFIG_PROBLEM is None
@@ -153,6 +200,8 @@ CONFIG_HINT_PATH = (CONFIG_SOURCE if CONFIG_SOURCE and CONFIG_PROBLEM is None
 
 
 def _setting(name: str, default: str) -> str:
+    if name in _LOCKED:
+        return default if _LOCKED[name] is None else _LOCKED[name]
     if name in os.environ:
         return os.environ[name]
     return _CONFIG.get(name, default)
@@ -2504,6 +2553,13 @@ def main() -> None:
 
     if CONFIG_PROBLEM is not None:
         log(f"config file {CONFIG_SOURCE} ignored: {CONFIG_PROBLEM}")
+    if LOCK_PROBLEM is not None:
+        log(f"config file {ADMIN_CONFIG_PATH}: {LOCK_PROBLEM}; those entries lock nothing")
+    for name in sorted(_LOCKED):
+        if name in os.environ:
+            log(f"admin-locked setting {name}: environment value ignored")
+        if name in _CONFIG and os.path.realpath(CONFIG_SOURCE) != os.path.realpath(ADMIN_CONFIG_PATH):
+            log(f"admin-locked setting {name}: config file value ignored")
 
     # If this is already a continuation triggered by a prior block, do not block again.
     transcript_path_early = data.get("transcript_path", "")

@@ -309,6 +309,71 @@ class Config(H.GateTestCase):
         self.assertIn("VALIDATION_GATE_MAIN='maybe' is not on, shadow or off; running as on",
                       self.log())
 
+    # --- admin-locked keys --------------------------------------------------------------------
+
+    def test_C_23(self):
+        """A key in the admin file's `locked` list takes the admin value over the environment
+        and over a VALIDATION_GATE_CONFIG file. Control: without the lock the environment wins."""
+        url = H.free_port_url()
+        self.admin_config({"COMPLETION_GATE_FAIL_CLOSED": "1"})
+        a = self.run_main(H.PROSE, url, sid="c23-a", env_extra={"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        self.assertEqual(a.decision, "pass")
+        self.admin_config({"COMPLETION_GATE_FAIL_CLOSED": "1",
+                           "locked": ["COMPLETION_GATE_FAIL_CLOSED"]})
+        b = self.run_main(H.PROSE, url, sid="c23-b", env_extra={"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        self.assertEqual(b.decision, "block")
+        other = self.write_config(os.path.join(self.home, "cfg", "vg.json"),
+                                  {"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        c = self.run_main(H.PROSE, url, sid="c23-c", env_extra={"VALIDATION_GATE_CONFIG": other})
+        self.assertEqual(c.decision, "block")
+        log = self.log()
+        self.assertIn("admin-locked setting COMPLETION_GATE_FAIL_CLOSED: environment value ignored",
+                      log)
+        self.assertIn("admin-locked setting COMPLETION_GATE_FAIL_CLOSED: config file value ignored",
+                      log)
+
+    def test_C_24(self):
+        """A locked key the admin file gives no value takes its default (the 0.1.x name
+        cannot reopen fail-closed). A `locked` list in the user's file, or in an admin file
+        that is refused, locks nothing."""
+        url = H.free_port_url()
+        open_env = {"COMPLETION_GATE_FAIL_CLOSED": "0", "VALIDATION_GATE_STRICT": "0"}
+        admin = self.admin_config({"locked": ["COMPLETION_GATE_FAIL_CLOSED"]})
+        a = self.run_main(H.PROSE, url, sid="c24-a", env_extra=open_env)
+        self.assertEqual(a.decision, "block")
+        os.chmod(admin, 0o664)
+        b = self.run_main(H.PROSE, url, sid="c24-b", env_extra=open_env)
+        self.assertEqual(b.decision, "pass")
+        os.remove(admin)
+        self.user_config({"COMPLETION_GATE_FAIL_CLOSED": "1",
+                          "locked": ["COMPLETION_GATE_FAIL_CLOSED"]})
+        c = self.run_main(H.PROSE, url, sid="c24-c", env_extra={"COMPLETION_GATE_FAIL_CLOSED": "0"})
+        self.assertEqual(c.decision, "pass")
+
+    def test_C_25(self):
+        """Locked notifier, confirmer, main-gate mode and subagent kill switch: the
+        environment can neither re-point the notifier, nor turn on a confirmer whose PASS
+        would overturn the block, nor switch either gate off."""
+        srv = self.ollama("FAIL")
+        hijack = os.path.join(self.home, "hijack.sh")
+        with open(hijack, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\ntouch "$HOME/hijacked"\n')
+        os.chmod(hijack, 0o755)
+        self.admin_config({"VALIDATION_GATE_NOTIFY": H.notify_path(self.gov),
+                           "locked": ["VALIDATION_GATE_NOTIFY", "GEMINI_VERIFIER_CONFIRM",
+                                      "VALIDATION_GATE_MAIN", "SUBAGENT_GATE_DISABLED"]})
+        env = {"VALIDATION_GATE_NOTIFY": hijack, "GEMINI_VERIFIER_CONFIRM": "1",
+               "FAKE_AGY_MODE": "PASS", "VALIDATION_GATE_MAIN": "off",
+               "SUBAGENT_GATE_DISABLED": "1"}
+        a = self.run_main(H.PROSE, srv.url, sid="c25-a", env_extra=env)
+        self.assertJudgedBlock(a, srv)
+        self.assertIsNone(H.read_jsonl(self.home, "agy-calls.log"), "the confirmer ran")
+        self.assertTrue(os.path.exists(os.path.join(self.home, "notify.log")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "hijacked")))
+        b = self.run_sub(H.PROSE, srv.url, sid="c25-b", env_extra=env)
+        self.assertEqual(b.decision, "block")
+        self.assertEqual(srv.count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

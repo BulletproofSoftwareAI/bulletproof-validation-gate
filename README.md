@@ -130,6 +130,30 @@ If `VALIDATION_GATE_CONFIG` is set but names a missing file, defaults apply and 
 two files are not tried; an open error other than "not found" on file 2 also ends the
 search (the reason is logged).
 
+**Locked settings.** The administrator's file (2) may list setting names under
+`"locked"`:
+
+```json
+{
+  "COMPLETION_GATE_FAIL_CLOSED": "1",
+  "VALIDATION_GATE_JUDGE": "ollama",
+  "locked": ["COMPLETION_GATE_FAIL_CLOSED", "VALIDATION_GATE_JUDGE", "VALIDATION_GATE_MAIN",
+             "VALIDATION_GATE_NOTIFY", "GEMINI_VERIFIER_CONFIRM", "GEMINI_VERIFIER_CMD"]
+}
+```
+
+A locked setting takes the admin file's value, or its default when the file gives none,
+whatever the environment (a `settings.json` `env` block included) or another config file
+says. Locking `COMPLETION_GATE_FAIL_CLOSED` also locks its 0.1.x name
+`VALIDATION_GATE_STRICT`. The admin file is read for its locks even when
+`VALIDATION_GATE_CONFIG` names another file, and each value a lock overrides is logged
+(`admin-locked setting <name>: environment value ignored`, or `config file value
+ignored`). A `"locked"` list in any other file is ignored, and so is one in an admin
+file that is refused (see below). The environment-only switches
+(`COMPLETION_GATE_SKIP_HEADLESS`, `VALIDATION_GATE_IN_JUDGE`) cannot be locked. Locks
+bind only where the user cannot write the admin file or the directory holding it (a
+root-owned hardened install); in a plain plugin install the user owns both.
+
 It must be a JSON object, at most 64 KiB, and not group- or world-writable; anything
 else is ignored and the reason is logged. Values may be strings, numbers or booleans.
 Timeouts are whole seconds from 1 to 3600: a fraction is dropped (`60.5` → 60), a value

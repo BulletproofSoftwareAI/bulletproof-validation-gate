@@ -34,6 +34,21 @@ and `tests/test_hook_registration.py` fails if they disagree).
   `Stop` at once with one log line, `pass-through: VALIDATION_GATE_MAIN=off`. Any other
   value runs as `on` and is logged. An environment variable or a config-file key, like
   the other settings; the subagent gate does not read it.
+- **Locked settings in the administrator's config file.** `validation-gate.json` next to
+  the gates may list setting names under `"locked"`; each takes the admin file's value,
+  or its default when the file gives none, over the environment and over any other
+  config file, in both gates. Before, a `settings.json` `env` block could set
+  `COMPLETION_GATE_FAIL_CLOSED=0`, switch the confirmer on, or point
+  `VALIDATION_GATE_NOTIFY` at another program, whatever the admin file said. Locking
+  `COMPLETION_GATE_FAIL_CLOSED` also locks `VALIDATION_GATE_STRICT`. The admin file is read
+  for its locks even when `VALIDATION_GATE_CONFIG` names another file. A `"locked"` list
+  in the user's file, or in an admin file that is refused, locks nothing. Each value a
+  lock overrides is logged (`admin-locked setting <name>: ... value ignored`).
+
+### Changed behaviour
+- With an admin file that has no `"locked"` key, nothing changes. The config loader is
+  split into `_read_config_file` and `_config_values` (shared verbatim by both gates, as
+  before) so that the lock reader applies the same file checks.
 
 ### Tests
 - `tests/test_config.py`: C-19 (`off`, from the environment and the config file; the
@@ -41,6 +56,12 @@ and `tests/test_hook_registration.py` fails if they disagree).
   ERROR: no decision, no notifier; control under `on`), C-21 (`shadow` and the backstop),
   C-22 (an unknown value runs as `on`). `tests/test_static_contract.py` lists the new
   setting.
+- `tests/test_config.py`: C-23 (a lock beats the environment and a
+  `VALIDATION_GATE_CONFIG` file; control without the lock), C-24 (a lock with no value
+  takes the default and `VALIDATION_GATE_STRICT` cannot undo it; a `"locked"` list in
+  the user's file or in a refused admin file locks nothing), C-25 (locked notifier,
+  confirmer, main-gate mode and subagent kill switch). S-10 now also compares the new
+  loader helpers and `CONFIG_LOCK_ALIASES` across the two gates.
 
 ## 0.3.12 — 2026-11-14
 
