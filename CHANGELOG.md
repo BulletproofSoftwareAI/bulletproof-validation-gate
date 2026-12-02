@@ -45,10 +45,23 @@ and `tests/test_hook_registration.py` fails if they disagree).
   in the user's file, or in an admin file that is refused, locks nothing. Each value a
   lock overrides is logged (`admin-locked setting <name>: ... value ignored`).
 
+### Fixed
+- **A refused administrator's config file no longer changes the judge silently.** When
+  `validation-gate.json` next to the gates existed but was refused (group- or
+  world-writable, not a regular file, ...), the gate fell back to `auto` with one log
+  line, and `auto` could pick `claude -p` and send claims off the machine although the
+  administrator had pinned a local judge. Now, while that file is refused, `auto` uses
+  local Ollama only, in both gates (no `claude` CLI, no API; without a usable Ollama it
+  is the usual verifier ERROR), and every `Stop` the main gate judges carries a
+  `systemMessage` naming the file and the reason. The subagent gate logs it.
+
 ### Changed behaviour
 - With an admin file that has no `"locked"` key, nothing changes. The config loader is
   split into `_read_config_file` and `_config_values` (shared verbatim by both gates, as
   before) so that the lock reader applies the same file checks.
+- While an administrator's config file is refused, the main gate's hook output on a
+  judged `Stop` is `{"systemMessage": ...}` (with `decision`/`reason` when it blocks)
+  instead of `{}`; a `Stop` with nothing to judge still prints `{}`.
 
 ### Tests
 - `tests/test_config.py`: C-19 (`off`, from the environment and the config file; the
@@ -62,6 +75,11 @@ and `tests/test_hook_registration.py` fails if they disagree).
   the user's file or in a refused admin file locks nothing), C-25 (locked notifier,
   confirmer, main-gate mode and subagent kill switch). S-10 now also compares the new
   loader helpers and `CONFIG_LOCK_ALIASES` across the two gates.
+- `tests/test_judge_backends.py`: J-19b (a refused admin file: `auto` consults neither
+  the claude CLI nor an opted-in API in either gate, the main gate's output carries the
+  notice; control without the file picks the claude CLI), J-19c (an admin path that is
+  a directory, with `VALIDATION_GATE_CONFIG` naming a valid user file: judged by local
+  Ollama with the notice; a `Stop` with nothing to judge prints `{}`).
 
 ## 0.3.12 — 2026-11-14
 

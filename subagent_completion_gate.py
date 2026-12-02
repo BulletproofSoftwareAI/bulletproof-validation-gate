@@ -771,6 +771,8 @@ def main() -> None:
 
     if CONFIG_PROBLEM is not None:
         log(f"config file {CONFIG_SOURCE} ignored: {CONFIG_PROBLEM}")
+    if ADMIN_CONFIG_PROBLEM is not None and ADMIN_CONFIG_PATH != CONFIG_SOURCE:
+        log(f"administrator config {ADMIN_CONFIG_PATH} ignored: {ADMIN_CONFIG_PROBLEM}")
     if LOCK_PROBLEM is not None:
         log(f"config file {ADMIN_CONFIG_PATH}: {LOCK_PROBLEM}; those entries lock nothing")
     for name in sorted(_LOCKED):

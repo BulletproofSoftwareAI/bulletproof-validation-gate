@@ -102,7 +102,7 @@ before canceling"*). The gate's internal budget is 90 s, so its `Stop` entry mus
 | Data | Default | When it leaves |
 |------|---------|----------------|
 | Claim + transcript tail → `OLLAMA_URL` | `http://localhost:11434/api/generate` | Only if you point `OLLAMA_URL` at a remote host. |
-| Claim + transcript tail → Anthropic, through your `claude` login | **auto fallback** | Under `VALIDATION_GATE_JUDGE=auto` when Ollama is not running or lacks the model and `claude` is logged in with a Claude subscription; always with `VALIDATION_GATE_JUDGE=claude-cli`. Pin `VALIDATION_GATE_JUDGE=ollama` to prevent it. |
+| Claim + transcript tail → Anthropic, through your `claude` login | **auto fallback** | Under `VALIDATION_GATE_JUDGE=auto` when Ollama is not running or lacks the model and `claude` is logged in with a Claude subscription (never while an administrator's config file is refused: see [Configuration](#configuration)); always with `VALIDATION_GATE_JUDGE=claude-cli`. Pin `VALIDATION_GATE_JUDGE=ollama` to prevent it. |
 | Claim + transcript tail → Anthropic API / an OpenAI-compatible endpoint | **off** | Only with `VALIDATION_GATE_JUDGE=anthropic` / `openai-compatible`, or under `auto` with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. Metered: billed per judged claim. |
 | Claim + transcript tail → cloud CLI (`GEMINI_VERIFIER_CMD`, default `agy`) | **off** | Only with `GEMINI_VERIFIER_CONFIRM=1`, and only for claims the local verifier FAILed. |
 | Subject/body (reason, session id, verdict path) → your notifier | **off** | Only with `VALIDATION_GATE_NOTIFY` set to an executable. |
@@ -154,12 +154,23 @@ file that is refused (see below). The environment-only switches
 bind only where the user cannot write the admin file or the directory holding it (a
 root-owned hardened install); in a plain plugin install the user owns both.
 
-It must be a JSON object, at most 64 KiB, and not group- or world-writable; anything
-else is ignored and the reason is logged. Values may be strings, numbers or booleans.
+A config file must be a regular file holding a JSON object, at most 64 KiB, and not
+group- or world-writable; anything else is ignored and the reason is logged. Values may
+be strings, numbers or booleans.
 Timeouts are whole seconds from 1 to 3600: a fraction is dropped (`60.5` → 60), a value
 below 1 becomes 1, a value above 3600 becomes 3600, and a value that is not a number (or is
 NaN or infinite) falls back to the default.
 See [`config.example.json`](config.example.json).
+
+**A refused administrator's file does not change the judge.** When `validation-gate.json`
+next to the gates exists but is refused (group- or world-writable, a symlink, not a
+regular file, too large, or not a JSON object), none of its settings or locks apply.
+Then, on every `Stop` the main gate judges, the hook output carries a `systemMessage`
+(shown to the user) naming the file and the reason, and `auto` judges with local Ollama
+only: it does not fall back to the `claude` CLI or to an API, in either gate, so a broken
+admin file cannot send claims off the machine. Without a usable Ollama that is the usual
+verifier ERROR (blocked while `COMPLETION_GATE_FAIL_CLOSED=1`). A backend named in
+`VALIDATION_GATE_JUDGE` is used as named.
 
 ### Judge backend (both gates)
 
@@ -330,7 +341,7 @@ claim verdicts, would-block turns, and the live gate compared with the intent ju
 | `claude-cli` | `claude -p --model haiku` on your own Claude Code login. A judged claim takes about 10-30 s (CLI start-up plus any managed hooks; 12-28 s measured), within the 60 s backend timeout. | Counts against your Claude subscription's usage limits; no API bill. | Yes, to Anthropic. |
 | `anthropic` | The Anthropic Messages API, key from `ANTHROPIC_API_KEY` (the variable name is configurable). | **Metered**: billed per judged claim (one prompt of a few KB of claim and transcript, plus a one-line reply). | Yes, to Anthropic. |
 | `openai-compatible` | Any `/chat/completions` endpoint. | **Metered** for hosted APIs; free for a local server. | Yes, for hosted APIs. |
-| `auto` (default) | The first usable of: Ollama with the model pulled; the `claude` CLI logged in with a Claude subscription; `anthropic`, then `openai-compatible`, **only** with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. Nothing usable: the claim is blocked (fail closed) with a one-line "Configure a judge backend: ..." message. | Never metered unless you opt in. | Depends on the backend found. |
+| `auto` (default) | The first usable of: Ollama with the model pulled; the `claude` CLI logged in with a Claude subscription; `anthropic`, then `openai-compatible`, **only** with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. While an administrator's config file is refused, Ollama only. Nothing usable: the claim is blocked (fail closed) with a one-line "Configure a judge backend: ..." message. | Never metered unless you opt in. | Depends on the backend found. |
 
 `auto` costs a quick check per judged claim: `GET /api/tags` on Ollama (2 s cap) and, if
 that fails, `claude auth status --json` (local, 5 s cap). Pin a backend to skip it.

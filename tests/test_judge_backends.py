@@ -328,6 +328,74 @@ class AutoOrder(JudgeCase):
         self.assertEqual(srv.tag_count, 1, "the default did not run the auto probe")
 
 
+class AdminConfigIgnored(JudgeCase):
+    """An administrator's validation-gate.json that is present but refused (here
+    group-writable, or a directory) must not silently change the judge: `auto` stays on
+    local Ollama, and every judged Stop tells the user in a systemMessage."""
+
+    def auto(self, url=None, sid="j-auto", **env):
+        env.setdefault("PATH", self.cli_path())
+        return self.main(url, sid=sid, VALIDATION_GATE_JUDGE="auto", **env)
+
+    def admin_file(self, mode=0o664):
+        path = os.path.join(self.gov, "validation-gate.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"VALIDATION_GATE_JUDGE": "ollama"}, fh)
+        os.chmod(path, mode)
+        return path
+
+    OFF_MACHINE = dict(FAKE_CLAUDE_MODE="PASS", ANTHROPIC_API_KEY=KEY_A,
+                       VALIDATION_GATE_ALLOW_METERED="1")
+
+    def test_J_19b_auto_uses_no_off_machine_backend(self):
+        path = self.admin_file()
+        api = self.chat_api("anthropic", "PASS")
+        srv = self.ollama("PASS", models=("some-other-model:1b",))
+        env = dict(self.OFF_MACHINE, VALIDATION_GATE_ANTHROPIC_URL=api.url)
+        run = self.auto(srv.url, sid="j19b", **env)
+        self.assertEqual(run.decision, "block")
+        self.assertEqual(self.calls(), [], "the claude CLI was consulted")
+        self.assertEqual(api.count, 0, "a metered API was used")
+        v = self.verdict()
+        self.assertEqual(v["verdict"], "ERROR")
+        self.assertIn("administrator config %s ignored (group- or world-writable)" % path, v["reason"])
+        self.assertIn("auto uses only local Ollama", v["reason"])
+        notice = run.out.get("systemMessage", "")
+        self.assertIn(path, notice)
+        self.assertIn("group- or world-writable", notice)
+        # The subagent gate resolves `auto` with the same rule.
+        sub = self.sub(srv.url, sid="j19b-sub", VALIDATION_GATE_JUDGE="auto",
+                       PATH=self.cli_path(), **env)
+        self.assertEqual(sub.decision, "pass")  # its fail-open default
+        self.assertEqual((self.calls(), api.count), ([], 0))
+        # Control: without the refused file the same setup picks the claude CLI (J-11).
+        os.remove(path)
+        run = self.auto(srv.url, sid="j19b-ctl", **env)
+        self.assertEqual(run.decision, "pass")
+        self.assertNotIn("systemMessage", run.out)
+        self.assertEqual(len(self.p_calls()), 1)
+
+    def test_J_19c_notice_on_every_judged_stop(self):
+        path = os.path.join(self.gov, "validation-gate.json")
+        os.mkdir(path)  # not a regular file
+        srv = self.ollama("PASS")
+        user = os.path.join(self.home, "cfg", "vg.json")
+        os.makedirs(os.path.dirname(user))
+        with open(user, "w", encoding="utf-8") as fh:
+            json.dump({"VALIDATION_GATE_JUDGE": "auto"}, fh)
+        os.chmod(user, 0o600)
+        run = self.main(srv.url, sid="j19c", PATH=self.cli_path(), VALIDATION_GATE_CONFIG=user,
+                        **self.OFF_MACHINE)
+        # Judged by the local Ollama (it answered PASS), with the notice.
+        self.assertEqual((run.decision, srv.count), ("pass", 1))
+        self.assertIn("not a regular file", run.out.get("systemMessage", ""))
+        self.assertEqual(self.calls(), [])
+        # A Stop with nothing to judge stays silent.
+        quiet = self.main(srv.url, sid="j19c-q", message="Here is the summary you asked for.",
+                          PATH=self.cli_path(), VALIDATION_GATE_CONFIG=user)
+        self.assertEqual(quiet.stdout.strip(), "{}")
+
+
 # --- J-20..J-29: errors fail closed -------------------------------------------------------
 
 class FailClosed(JudgeCase):

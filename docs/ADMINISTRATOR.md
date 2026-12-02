@@ -63,6 +63,12 @@ locks even when `VALIDATION_GATE_CONFIG` names another file. Locking
 is logged (`admin-locked setting <name>: environment value ignored`). Locks bind only when
 the user cannot write the file or its directory: keep both root-owned.
 
+**A refused admin file.** If `validation-gate.json` next to the gates exists but fails a
+check, nothing in it applies, locks included. The main gate then shows the user a
+`systemMessage` naming the file and the reason on every `Stop` it judges, and `auto`
+judges with local Ollama only (no `claude` CLI, no API) in both gates until the file is
+fixed or removed.
+
 Three settings are environment-only: `VALIDATION_GATE_CONFIG`, `CLAUDE_CONFIG_DIR`, and
 `COMPLETION_GATE_SKIP_HEADLESS` (a per-process switch for unattended runs; never a file
 key, so it cannot disable the gate globally by accident).

@@ -286,6 +286,9 @@ OLLAMA_KEEP_ALIVE = _setting("OLLAMA_VERIFIER_KEEP_ALIVE", "24h")
 MAIN_MODES = ("on", "shadow", "off")
 MAIN_MODE_SETTING = _setting("VALIDATION_GATE_MAIN", "on").strip().lower()
 MAIN_MODE = MAIN_MODE_SETTING if MAIN_MODE_SETTING in MAIN_MODES else "on"
+# A line shown to the user (the hook output's systemMessage) on a Stop that judges; set
+# only while the administrator's config file is present but refused.
+_USER_NOTICE = None
 
 
 # --- judge backend (0.3.0) ------------------------------------------------------
@@ -758,16 +761,17 @@ def _on_backstop(signum, frame) -> None:
         dl = _MAIN_DL
         reason = "hook budget backstop fired after %.1fs (budget %ss, margin %ss)" % (
             dl.elapsed(), _fmt_s(dl.budget_s), _fmt_s(dl.margin_s))
+        obj = {}
         if FAIL_CLOSED_ON_VERIFIER_ERROR and MAIN_MODE != "shadow":
-            out = json.dumps({"decision": "block",
-                              "reason": _verifier_error_block_text(reason)}) + "\n"
+            obj = {"decision": "block", "reason": _verifier_error_block_text(reason)}
             note = f"BACKSTOP — {reason} — failing CLOSED"
         elif FAIL_CLOSED_ON_VERIFIER_ERROR:
-            out = "{}\n"
             note = f"BACKSTOP — {reason} — shadow: would block (failing CLOSED), passing through"
         else:
-            out = "{}\n"
             note = f"BACKSTOP — {reason} — COMPLETION_GATE_FAIL_CLOSED=0, passing through"
+        if _USER_NOTICE:
+            obj["systemMessage"] = _USER_NOTICE
+        out = json.dumps(obj) + "\n"
         view = memoryview(out.encode("utf-8"))
         while view:
             try:
@@ -1418,7 +1422,7 @@ def _record_json_skip(claim, session_id, audit) -> bool:
 
 def emit_pass_through() -> None:
     _disarm_backstop()
-    print("{}")
+    print(json.dumps({"systemMessage": _USER_NOTICE}) if _USER_NOTICE else "{}")
     sys.exit(0)
 
 
@@ -1427,8 +1431,16 @@ def emit_block(reason: str) -> None:
     if MAIN_MODE == "shadow":
         log("shadow: would block — " + (reason.splitlines() or [""])[0])
         emit_pass_through()
-    print(json.dumps({"decision": "block", "reason": reason}))
+    out = {"decision": "block", "reason": reason}
+    if _USER_NOTICE:
+        out["systemMessage"] = _USER_NOTICE
+    print(json.dumps(out))
     sys.exit(0)
+
+
+def _set_user_notice(text) -> None:
+    global _USER_NOTICE
+    _USER_NOTICE = text
 
 
 def _notify_main(subject: str, body: str) -> None:
@@ -2080,7 +2092,8 @@ def resolve_judge(deadline=None, ollama_model=None, ollama_url=None):
     A metered API is never chosen silently. An OLLAMA_URL with userinfo is an ERROR under
     auto (credential_refusal): nothing is probed, and no other backend is chosen instead.
     A 3xx answer to the /api/tags probe is an ERROR the same way: nothing is followed, and
-    no other backend is chosen instead."""
+    no other backend is chosen instead. While the administrator's config file is present but
+    refused (ADMIN_CONFIG_PROBLEM), auto stops after Ollama: no claude CLI, no API."""
     ollama_model = ollama_model or OLLAMA_MODEL
     ollama_url = ollama_url or OLLAMA_URL
     if JUDGE_SETTING in JUDGE_BACKENDS:
@@ -2105,6 +2118,12 @@ def resolve_judge(deadline=None, ollama_model=None, ollama_url=None):
             # Like a URL with userinfo: an ERROR, and no other backend is chosen instead.
             return None, ("other", why + "; auto does not fall back to another backend")
         notes.append(why)
+    if ADMIN_CONFIG_PROBLEM is not None:
+        # The administrator's file is present but refused, so what it pinned (a local
+        # judge, say) is unknown: auto must not move the claim off the machine instead.
+        notes.append(f"administrator config {ADMIN_CONFIG_PATH} ignored ({ADMIN_CONFIG_PROBLEM}): "
+                     "auto uses only local Ollama until it is fixed")
+        return None, ("other", "no judge backend available (" + "; ".join(notes) + ")")
     t = budget(CLI_PROBE_TIMEOUT_S)
     if t > 0:
         ok, why = claude_cli_status(t)
@@ -2631,6 +2650,17 @@ def main() -> None:
     # and the text around completion language are kept (claim_excerpt).
     claim_for_verifier = claim_excerpt(claim)
     transcript_excerpt = read_transcript_tail(transcript_path)
+
+    # An administrator's config file that is present but refused: its settings and locks
+    # are off and `auto` stays on local Ollama (resolve_judge). Say so on every judged Stop.
+    if ADMIN_CONFIG_PROBLEM is not None:
+        log(f"administrator config {ADMIN_CONFIG_PATH} ignored: {ADMIN_CONFIG_PROBLEM} "
+            f"(its locks do not apply; auto judges with local Ollama only)")
+        _set_user_notice(
+            f"validation-gate: the administrator config {ADMIN_CONFIG_PATH} is ignored "
+            f"({ADMIN_CONFIG_PROBLEM}). Its settings and locks do not apply, and an `auto` "
+            f"judge uses local Ollama only. Fix the file (a regular JSON file, not group- or "
+            f"world-writable) or remove it.")
 
     backend, problem = resolve_judge_guarded(_MAIN_DL)
     if backend is None:
