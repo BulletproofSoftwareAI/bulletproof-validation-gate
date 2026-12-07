@@ -5,7 +5,7 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
-## Unreleased
+## 0.4.0 — 2026-12-07
 
 ### Added
 - **Intent judge, log-only preview (`intent_judge.py`).** It judges what a final message
