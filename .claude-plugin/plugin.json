@@ -1,6 +1,6 @@
 {
   "name": "validation-gate",
-  "version": "0.3.12",
+  "version": "0.4.0",
   "description": "Stop and SubagentStop hooks that refuse unverified done-claims: a judge model is asked to disprove each completion claim, and the turn is blocked until evidence is shown. The judge is selectable: local Ollama, your Claude subscription through the claude CLI, or the Anthropic / an OpenAI-compatible API; metered APIs are used only on explicit opt-in.",
   "author": { "name": "bulletproofsoftware-ai" },
   "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-validation-gate",
