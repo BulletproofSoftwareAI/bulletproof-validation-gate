@@ -33,8 +33,10 @@ prompted to *find reasons the claim is unsupported*, not to rubber-stamp it.
 
 2. **Deterministic evidence check (main gate, always on).** A message that states the
    work is done must show a command with its output, a test result line, a URL with an
-   HTTP status (these three from a tool run), or a file:line in the same turn. If not, the turn is refused with two
-   sentences naming the missing evidence and what would satisfy it. No model is needed,
+   HTTP status (these three from a tool run), or a file:line in the same turn. If not, a
+   plain statement that the work is done is refused with two sentences naming the missing
+   evidence and what would satisfy it; looser completion wording goes to the judge, or is
+   refused the same way when there is no judge. No model is needed,
    so this holds on a fresh machine with no judge; the log then says, in one line, that
    the deeper check is off and how to turn it on.
 

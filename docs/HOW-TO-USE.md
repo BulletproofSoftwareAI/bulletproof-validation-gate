@@ -15,9 +15,11 @@ block/pass response.
 3. If it **does** contain completion language and states the work is done, the gate
    first checks the turn for evidence: a command with its output, a test result line, a
    URL with an HTTP status (these three from a tool run in the turn), or a file:line.
-   With none, the turn is refused at once, and
-   the refusal says in two sentences which evidence is missing and what would satisfy it.
-   This check needs no model and runs even with no judge installed.
+   With none, a plain statement that the work is done ("Done.", "I fixed it") is refused
+   at once, and the refusal says in two sentences which evidence is missing and what would
+   satisfy it. Looser completion wording goes to the judge instead, or is refused the same
+   way when there is no judge. This check needs no model and runs even with no judge
+   installed.
    Otherwise the gate sends the claim plus a transcript
    tail to the judge (`VALIDATION_GATE_JUDGE`; the local Ollama verifier when it is
    available) and waits for a verdict.

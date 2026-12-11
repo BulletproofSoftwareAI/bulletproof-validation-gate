@@ -45,13 +45,17 @@ unless you turn them on. See [What leaves your machine](#what-leaves-your-machin
    sentences that say what is missing and what would satisfy it, for example:
    `This turn says the tests pass but shows no test result line in any tool output. To
    satisfy this, run the tests in this turn so their summary line (for example "12 passed
-   in 0.31s") is in the output.` Only a sentence that states something is done counts
-   ("it is fixed", "Done.", "I deployed it", "all tests pass"); negated, conditional and
-   question forms ("not done yet", "once it is deployed", "is it done?") and a word that
-   merely appears ("a fixed-size queue", "I'm working well") do not. Those still go to the
-   judge as before. The judge below runs only after this check passes, so it
-   can add a refusal but never remove one. With no judge installed or logged in, this
-   check is the whole gate, and the log says so in one `deeper check off: ...` line.
+   in 0.31s") is in the output.` Test output that shows failures does not prove the
+   tests pass. Claims come in two tiers. A plain statement that the work is done ("Done.",
+   "Task complete.", "I fixed the parser", "everything is deployed", "all tests pass") is
+   refused without evidence whatever a judge says. Completion wording that may not be a
+   claim about this turn ("Phase 1 was completed by the previous team", "glad it's working
+   now") goes to the judge as before, and is refused without evidence only when there is
+   no judge to read it. Negated, conditional and question forms ("not done yet", "once it
+   is deployed", "is it done?"), code, and a word that merely appears ("a fixed-size
+   queue") are not claims. The judge below runs only after this check passes, so it can
+   add a refusal but never remove one. With no judge installed or logged in, this check
+   is the whole gate, and the log says so in one `deeper check off: ...` line.
 3. If the check passes (the subagent gate has no such check and starts here), it sends the claim and a tail of the transcript to the judge backend
    with an **adversarial** prompt: *find evidence this claim is unsupported — do NOT
    confirm, disprove.* The judged text is fenced with per-call random markers and

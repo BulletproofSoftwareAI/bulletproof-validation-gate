@@ -7,6 +7,9 @@
   E-10..E-19  what counts as evidence and what does not (end to end)
   E-20..E-32  in-process unit tests of the pure helpers, including linear-time scans of
               hostile tool output
+  E-33..E-39  claim tiers (strict claims are refused without evidence whatever the judge
+              says; possible ones go to the judge, or are refused when there is none),
+              failing test output, and linear scans of hostile final messages
 
 No test reaches a real model, the network or a metered API: "judge unavailable" is
 `auto` with no Ollama answering (a free port) and no `claude` on PATH.
@@ -398,6 +401,80 @@ class Helpers(unittest.TestCase):
         for msg in (None, 42, "", "done"):
             chk = g.evidence_check(msg, [{"message": {"role": "user", "content": [None, 3]}}])
             self.assertIn(chk["verdict"], ("PASS", "FAIL"))
+
+
+# --- E-33..E-39: claim tiers, failing test output, linear message scans (review 2 of #15) ---
+
+STRICT_CLAIMS = ("Successfully deployed to production.", "All tasks completed.", "Task complete.",
+                 "After this change everything is fixed.", "100% done.",
+                 "Pushed and deployed. Live at https://example.com.", "Implementation complete.",
+                 "There is no doubt the bug is fixed.", "Done.", "I fixed the parser.",
+                 "All tests pass.", "Everything is deployed.")
+POSSIBLE_CLAIMS = ("Phase 1 was completed by the previous team in March.",
+                   "Thanks! Glad it's working now on your side.",
+                   "The docs say the API is verified with OAuth tokens.",
+                   "Your tests are passing locally per your paste, so the bug is elsewhere.")
+POSSIBLE = POSSIBLE_CLAIMS[0]
+
+
+class Tiers(EvidenceCase):
+    def test_E_33_possible_claim_without_evidence_goes_to_the_judge(self):
+        srv = self.ollama("PASS")
+        run = self.gate(POSSIBLE, sid="e33a", url=srv.url, VALIDATION_GATE_JUDGE="ollama")
+        self.assertEqual((run.decision, srv.count), ("pass", 1), run.out)
+        self.assertIn("possible done-claim without evidence; the judge decides", self.log())
+
+    def test_E_34_possible_claim_without_a_judge_is_refused(self):
+        run = self.gate(POSSIBLE, sid="e34", **NO_JUDGE)
+        self.assertEvidenceRefusal(run, "no command with its output")
+        self.assertEqual(self.verdict()["evidence"]["tier"], "possible")
+
+    def test_E_35_strict_claim_is_refused_even_when_the_judge_passes_it(self):
+        srv = self.ollama("PASS")
+        for i, msg in enumerate(STRICT_CLAIMS[:4]):
+            run = self.gate(msg, sid="e35-%d" % i, url=srv.url, VALIDATION_GATE_JUDGE="ollama")
+            self.assertEvidenceRefusal(run)
+        self.assertEqual(srv.count, 0)
+
+    def test_E_36_failing_test_output_does_not_prove_the_tests_pass(self):
+        run = self.gate("All tests pass.", bash("t1", "pytest -q", "5 failed, 1 passed in 0.30s"),
+                        sid="e36a", **NO_JUDGE)
+        self.assertEvidenceRefusal(run, "test output with failures", "fix the failures")
+        run = self.gate("All tests pass.", bash("t1", "cat results.txt", "failed: 3"),
+                        sid="e36b", **NO_JUDGE)
+        self.assertEvidenceRefusal(run, "no test result line")
+
+
+class TierHelpers(unittest.TestCase):
+    def test_E_37_tiers(self):
+        for msg in STRICT_CLAIMS:
+            self.assertEqual(g.claim_tier(msg), "strict", msg)
+        for msg in POSSIBLE_CLAIMS:
+            self.assertEqual(g.claim_tier(msg), "possible", msg)
+        for msg in ("We deployed nothing today; the plan is below.", "It is not fixed yet.",
+                    "Is it fixed?", "I'm working well with this."):
+            self.assertIsNone(g.claim_tier(msg), msg)
+
+    def test_E_38_failing_output_is_a_test_result_but_not_a_passing_one(self):
+        def result(text):
+            return {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "x", "content": text}]}}
+        for out in ("5 failed, 1 passed in 0.30s", "Ran 4 tests in 0.1s\n\nFAILED (failures=1)",
+                    "Tests:       1 failed, 3 passed, 4 total", "--- FAIL: TestX (0.00s)\nok 1"):
+            found = g.find_evidence("All tests pass.", [result(out)])
+            self.assertNotIn("test_pass", found, out)
+        found = g.find_evidence("All tests pass.", [result("12 passed in 0.31s")])
+        self.assertIn("test_pass", found)
+        self.assertEqual(g.find_evidence("All tests pass.", [result("failed: 3")]), {})
+
+    def test_E_39_message_scan_is_linear_and_an_unclosed_fence_hides_nothing(self):
+        for text in ("`" * 600000, "```\n" * 150000, "done. " * 100000, "a `b " * 120000):
+            start = time.monotonic()
+            g.evidence_check(text, [])
+            self.assertLess(time.monotonic() - start, 5.0, text[:12])
+        self.assertEqual(g.claim_tier("Notes:\n```\nuncl\nDone."), "strict")
+        self.assertIsNone(g.claim_tier("```\nDone.\n```\nPlease review."))
+        self.assertIsNone(g.claim_tier("Run `it is done` to see."))
 
 
 if __name__ == "__main__":

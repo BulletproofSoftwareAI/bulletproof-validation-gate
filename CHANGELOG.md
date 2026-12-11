@@ -16,12 +16,16 @@ and `tests/test_hook_registration.py` fails if they disagree).
   "deployed" or "live" needs a URL with a status or a command with its output. Without it
   the turn is refused with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence
   is missing.` and two plain sentences naming what is missing and what would satisfy it.
-  Only a sentence that states something is done is a done-claim; negated, conditional and
-  question forms ("not done yet", "once it is deployed", "is it done?") and a word that
-  merely appears ("a fixed-size queue") are not, and still go to the judge as before. The
-  turn is everything after the last message the user typed (Stop-hook feedback, tool
-  results and other injected entries are not boundaries). Every scan is linear in the
-  text and capped (64 KB per tool result, 2 MB in all, newest first). No model, no
+  Test output that shows failures does not prove the tests pass. A plain statement that
+  the work is done ("Done.", "Task complete.", "I fixed the parser", "all tests pass") is
+  refused without evidence whatever a judge says; completion wording that may not be a
+  claim about this turn ("Phase 1 was completed by the previous team") goes to the judge
+  as before, and is refused without evidence only when there is no judge. Negated,
+  conditional and question forms, code, and a word that merely appears ("a fixed-size
+  queue") are not claims. The turn is everything after the last message the user typed
+  (Stop-hook feedback, tool results and other injected entries are not boundaries). Every
+  scan is line- or window-based, linear in the text, and capped (64 KB of the final
+  message, 64 KB per tool result, 2 MB of tool output in all, newest first). No model, no
   network, standard library only.
 - A message that only says the tests pass ("All tests pass.") is now completion language
   for the pre-filter, so it is checked (and judged) like any other done-claim.
