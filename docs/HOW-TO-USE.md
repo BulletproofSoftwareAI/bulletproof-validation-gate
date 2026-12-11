@@ -14,7 +14,8 @@ block/pass response.
    the gate returns `{}` and the turn ends normally — you see nothing.
 3. If it **does** contain completion language and states the work is done, the gate
    first checks the turn for evidence: a command with its output, a test result line, a
-   URL with an HTTP status, or a file:line. With none, the turn is refused at once, and
+   URL with an HTTP status (these three from a tool run in the turn), or a file:line.
+   With none, the turn is refused at once, and
    the refusal says in two sentences which evidence is missing and what would satisfy it.
    This check needs no model and runs even with no judge installed.
    Otherwise the gate sends the claim plus a transcript

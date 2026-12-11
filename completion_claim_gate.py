@@ -2483,11 +2483,13 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
 # no login. It answers one question: does a final message that claims the work is done
 # come with observable evidence in the same turn? Evidence is one of four kinds:
 #   command  a command-running tool call (Bash, or any tool whose input has a "command")
-#            whose result has real output; or a fenced block in an assistant message that
-#            starts with a "$ " prompt line and shows output under it;
+#            whose result has real output;
 #   test     a test-runner result line (pytest, unittest, jest, go, cargo, mocha, ...);
 #   url      a URL together with an HTTP status;
 #   fileline a path:line reference such as src/app.py:42.
+# Command, test and URL evidence must come from tool output in the turn: typed into the
+# final message they cost nothing to invent. A file:line may be cited in the message, since
+# it is a pointer the reader can check.
 # A claim that the tests pass needs a test result line; a claim that something is
 # deployed or live needs a URL with a status or a command with its output; any other
 # done-claim needs any one kind. A missing kind is a refusal that says, in two
@@ -2500,21 +2502,46 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
 
 EVIDENCE_TAIL_BYTES = 8 * 1024 * 1024    # read at most this much of the transcript's end
 EVIDENCE_TEXT_CAP = 64 * 1024            # scan at most head+tail of this size per text
+EVIDENCE_SCAN_BUDGET = 2 * 1024 * 1024   # and at most this much tool output in all
 EVIDENCE_KINDS = ("command", "test", "url", "fileline")
 COMMAND_TOOLS = ("Bash", "PowerShell")
 
 _FENCE_RE = re.compile(r"```[^\n]*\n(.*?)(?:```|\Z)", re.S)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 _SENTENCE_RE = re.compile(r"[^.!?\n]+(?:[.!?]+|$)", re.M)
-# A negation or condition at most three words before the phrase ("not yet done", "once it
-# is deployed", "will be fixed"). Punctuation in between ends it: "No regressions, all
-# fixed" is a claim.
+# A negation or condition at most four words before the phrase ("not yet done", "once the
+# async work is complete", "will be fixed"). Punctuation in between ends it: "No
+# regressions, all fixed" is a claim. Applied to the last NEGATION_WINDOW characters only.
+NEGATION_WINDOW = 80
 _NEGATION_RE = re.compile(
     r"\b(?:not|never|no|nothing|none|cannot|can't|won't|isn't|aren't|wasn't|weren't|"
-    r"haven't|hasn't|hadn't|don't|doesn't|didn't|yet to|once|until|unless|if|whether|"
-    r"will|to be|needs? to|must|before)\b(?:\s+[\w'-]+){0,3}\s*$", re.I)
+    r"haven't|hasn't|hadn't|don't|doesn't|didn't|yet to|once|until|unless|if|whether|when|"
+    r"after|will|to be|needs? to|must|before|so that|until)\b(?:\s+[\w'-]+){0,4}\s*$", re.I)
 _INNER_NEGATION_RE = re.compile(r"n't\b|\b(?:not|never|no|yet to)\b", re.I)
-_PROGRESSIVE_RE = re.compile(r"\bworking\s+(?:on|through|to|towards?)\b", re.I)
+
+# What states that the work is done. Much narrower than COMPLETION_RE (which only decides
+# whether a judge looks at all): a status word must be the predicate of the sentence, not
+# a word that happens to be in it. "A queue that is fixed-size", "I'm working well today",
+# "Ready to start whenever you are" and "resolves once the work is complete" are not claims.
+_STATUS_WORD = (r"(?:done|fixed|resolved|complete|completed|finished|deployed|verified|shipped|"
+                r"merged|live|in place|up and running|good to go|all set|passing|green|"
+                r"working(?=\s*(?:$|[.,;:!)])|\s+(?:now|again|correctly|properly|fine|as expected)"
+                r"\b))")
+_DONE_CLAIM_RES = (
+    # "it is fixed", "everything's done", "the site is now live", "has been deployed"
+    re.compile(r"(?:\b(?:is|are|was|were|has been|have been|now)|'s|'re)\s+"
+               r"(?:(?:now|all|fully|successfully|finally|already|been)\s+)*" + _STATUS_WORD
+               + r"(?![\w'-])", re.I),
+    # "Done.", "Fixed: the parser", "- Deployed to staging", "All done"
+    re.compile(r"^[\s*\-•>#\d.)]*(?:all\s+|everything\s+)?(?:done|fixed|resolved|completed?|"
+               r"finished|deployed|verified|shipped|merged)(?![\w'-])", re.I),
+    # "I fixed the parser", "we've deployed", "I have now verified"
+    re.compile(r"\b(?:i|we)(?:'ve|'d|\s+have|\s+had)?\s+(?:(?:now|also|just|successfully|"
+               r"finally|already)\s+)*(?:fixed|resolved|completed|finished|deployed|verified|"
+               r"shipped|merged|done)(?![\w'-])", re.I),
+    re.compile(r"\bshould\s+(?:now\s+)?(?:work|fix|resolve)\b|\bthis\s+closes?\b|"
+               r"\b(?:up and running|good to go)\b|\ball set\b(?!\s+up)", re.I),
+)
 
 TESTS_CLAIM_RE = re.compile(
     r"\b(?:tests?|specs?|test suite|suite)\b[^.!?\n]{0,40}?\b(?:pass(?:es|ed|ing)?|green|"
@@ -2548,13 +2575,16 @@ _TEST_LOOSE_RE = re.compile(
 _URL_RE = r"https?://[^\s<>()\[\]'\"`]+"
 # A URL with an HTTP status: after a status word or an arrow ("returns 200", "-> 404"), or
 # after a bare space when the number ends the phrase ("https://x/health 200", "... 200 OK",
-# but not "https://x has 300 users"); or a status before the URL (curl -w output).
-_URL_STATUS_RE = re.compile(
-    _URL_RE + r"[^\n]{0,40}?(?i:\bHTTP/[\d.]+\s+|\bstatus(?: code)?\s*[:=]?\s*|\bcode\s*[:=]?\s*|"
+# but not "https://x has 300 users"); or a status before the URL (curl -w output). Checked
+# per URL on a bounded window around it (_has_url_status), so the cost is linear in the
+# text: one regex over the whole text backtracked quadratically on long runs of URLs.
+_AFTER_URL_STATUS_RE = re.compile(
+    r"[^\n]{0,40}?(?i:\bHTTP/[\d.]+\s+|\bstatus(?: code)?\s*[:=]?\s*|\bcode\s*[:=]?\s*|"
     r"\breturn(?:s|ed)\s+|\bgot\s+|→\s*|->\s*|=>\s*|:\s+|\s[-–—]\s+)[1-5]\d\d\b(?![.,:]\d)"
-    r"|" + _URL_RE + r"[^\n]{0,40}?\s\(?[1-5]\d\d\)?(?![\w.,:]?\d)(?=\s*(?:$|[),.;:\]]|[-–—]|[A-Z]))"
-    r"|\b[1-5]\d\d\s+" + _URL_RE,
+    r"|[^\n]{0,40}?\s\(?[1-5]\d\d\)?(?![\w.,:]?\d)(?=\s*(?:$|[),.;:\]]|[-–—]|[A-Z]))",
     re.M)   # case-sensitive on purpose: "[A-Z]" is the start of a status text ("200 OK")
+_BEFORE_URL_STATUS_RE = re.compile(r"(?<![\w.])[1-5]\d\d\s+$")
+URL_STATUS_MAX_URLS = 2000               # URLs examined per text
 _HTTP_STATUS_LINE_RE = re.compile(r"\bHTTP/[\d.]+\s+[1-5]\d\d\b")
 _URL_ONLY_RE = re.compile(_URL_RE)
 _FILE_LINE_RE = re.compile(
@@ -2580,12 +2610,14 @@ def _strip_code(text: str) -> str:
 
 
 def done_claim_spans(message: str) -> list:
-    """The completion phrases in `message` that state the work is done.
+    """The phrases in `message` that state the work is done (_DONE_CLAIM_RES), plus any
+    claim that the tests pass (TESTS_CLAIM_RE).
 
-    Stricter than COMPLETION_RE, which only decides whether a judge looks at all: code
-    is ignored, and a phrase is not a claim inside a question, after a negation or a
-    condition in the same sentence ("not done yet", "once it is deployed"), or as
-    "working on". Pure function; never raises."""
+    Narrower than COMPLETION_RE, which only decides whether a judge looks at all: code is
+    ignored, and a phrase is not a claim inside a question, or after a negation or a
+    condition in the same sentence ("not done yet", "once it is deployed"). A message
+    that matches COMPLETION_RE but states nothing done goes to the judge as before, or,
+    with no judge, passes. Pure function; never raises."""
     if not isinstance(message, str):
         return []
     prose = _strip_code(message)
@@ -2594,13 +2626,13 @@ def done_claim_spans(message: str) -> list:
         sentence = sm.group(0)
         if sentence.rstrip().endswith("?"):
             continue
-        for m in COMPLETION_RE.finditer(sentence):
-            before = sentence[:m.start()]
-            if _NEGATION_RE.search(before):
-                continue
-            if _PROGRESSIVE_RE.match(sentence, m.start()):
-                continue
-            found.append(m.group(0))
+        for rx in _DONE_CLAIM_RES + (TESTS_CLAIM_RE,):
+            for m in rx.finditer(sentence):
+                if rx is TESTS_CLAIM_RE and _INNER_NEGATION_RE.search(m.group(0)):
+                    continue
+                if _NEGATION_RE.search(sentence[max(0, m.start() - NEGATION_WINDOW):m.start()]):
+                    continue
+                found.append(m.group(0).strip())
     return found
 
 
@@ -2618,7 +2650,7 @@ def claim_categories(message: str) -> list:
             for m in rx.finditer(sentence):
                 if _INNER_NEGATION_RE.search(m.group(0)):
                     continue   # "the tests don't pass yet"
-                if not _NEGATION_RE.search(sentence[:m.start()]):
+                if not _NEGATION_RE.search(sentence[max(0, m.start() - NEGATION_WINDOW):m.start()]):
                     cats.append(name)
                     break
     return [c for c in ("tests", "deploy") if c in cats] or ["general"]
@@ -2719,12 +2751,19 @@ def read_turn_entries(transcript_path) -> list:
     return entries
 
 
-def _has_command_block(text: str) -> bool:
-    """A fenced block whose first line is a "$ command" prompt, with output under it."""
-    for m in _FENCE_RE.finditer(text):
-        lines = [ln for ln in m.group(1).splitlines() if ln.strip()]
-        if len(lines) >= 2 and re.match(r"^\s*[$%] \S", lines[0]) and any(
-                not re.match(r"^\s*[$%] ", ln) for ln in lines[1:]):
+def _has_url_status(text: str) -> bool:
+    """A URL with an HTTP status next to it (see _AFTER_URL_STATUS_RE). Linear: each URL is
+    found once and only a bounded window around it is examined."""
+    for i, m in enumerate(_URL_ONLY_RE.finditer(text)):
+        if i >= URL_STATUS_MAX_URLS:
+            return False
+        end = m.end()
+        while end > m.start() and text[end - 1] in ".,:;!?":
+            end -= 1   # "https://x/c: 503" -- the colon belongs to the sentence
+        if _AFTER_URL_STATUS_RE.match(text, end, min(len(text), end + 64)):
+            return True
+        line_start = text.rfind("\n", max(0, m.start() - 16), m.start()) + 1
+        if _BEFORE_URL_STATUS_RE.search(text, max(line_start, m.start() - 16), m.start()):
             return True
     return False
 
@@ -2768,41 +2807,37 @@ def find_evidence(message: str, entries) -> dict:
                         found["url"] = "request with an HTTP status in its output"
     if isinstance(message, str):
         texts_msg.append(message)
-    for text in texts_out:
+    budget = EVIDENCE_SCAN_BUDGET
+    for text in reversed(texts_out):          # newest first, within a total budget
+        if budget <= 0 or all(k in found for k in ("test", "url", "fileline")):
+            break
+        budget -= len(text)
         if "test" not in found and (_TEST_STRICT_RE.search(text) or _TEST_LOOSE_RE.search(text)):
             found["test"] = "test result line in tool output"
-        if "url" not in found and _URL_STATUS_RE.search(text):
+        if "url" not in found and _has_url_status(text):
             found["url"] = "URL with a status in tool output"
         if "fileline" not in found and _has_file_line(text):
             found["fileline"] = "file:line in tool output"
     for text in texts_msg:
-        text = _cap_text(text)
-        fenced = "\n".join(m.group(1) for m in _FENCE_RE.finditer(text))
-        if "command" not in found and _has_command_block(text):
-            found["command"] = "command with output quoted in the message"
-        if "test" not in found and (_TEST_STRICT_RE.search(text) or _TEST_LOOSE_RE.search(fenced)):
-            found["test"] = "test result line in the message"
-        if "url" not in found and _URL_STATUS_RE.search(text):
-            found["url"] = "URL with a status in the message"
-        if "fileline" not in found and _has_file_line(text):
-            found["fileline"] = "file:line in the message"
+        if "fileline" not in found and _has_file_line(_cap_text(text)):
+            found["fileline"] = "file:line cited in the message"
     return found
 
 
 # What each claim category accepts, what to call it when missing, and what satisfies it.
 _EVIDENCE_NEEDS = {
-    "tests": (("test",), "the tests pass", "no test result line",
-              'the test run\'s summary line (for example "12 passed in 0.31s" or "Ran 12 tests in '
-              '0.004s")'),
+    "tests": (("test",), "the tests pass", "no test result line in any tool output",
+              'run the tests in this turn so their summary line (for example "12 passed in '
+              '0.31s") is in the output'),
     "deploy": (("url", "command"), "it is deployed or live",
                "no URL with an HTTP status and no command output",
-               'the URL with its HTTP status (for example "https://example.com/health 200") '
-               "or the command that checked it with its output"),
+               "request the URL in this turn so its HTTP status is in the output (for example "
+               "with curl -sI), or run the command that checks it"),
     "general": (EVIDENCE_KINDS, "the work is done",
-                "no evidence (no command with its output, test result, URL with a status "
-                "or file:line)",
-                "the command that proves it together with its output, or the file:line or "
-                "URL and status you checked"),
+                "no evidence: no command with its output, test result, URL with a status "
+                "or file:line",
+                "run the command that proves it so its output is in this turn, or cite the "
+                "file:line you checked"),
 }
 
 
@@ -2829,7 +2864,7 @@ def evidence_check(message: str, entries) -> dict:
         needs = [_EVIDENCE_NEEDS[c] for c in missing]
         reason = (f"This turn says {_join(n[1] for n in needs)} but shows "
                   f"{_join(n[2] for n in needs)}. "
-                  f"To satisfy this, show {_join(n[3] for n in needs)}.")
+                  f"To satisfy this, {_join(n[3] for n in needs)}.")
         return {"claim": True, "verdict": "FAIL", "categories": cats, "found": found,
                 "missing": missing, "reason": reason}
     except Exception as e:  # a bug here must not crash the hook; the judge still runs
@@ -3041,8 +3076,9 @@ def main() -> None:
     if not claim:
         emit_pass_through()
 
-    # Cheap pre-filter: does the message contain completion language at all?
-    if not COMPLETION_RE.search(claim):
+    # Cheap pre-filter: does the message contain completion language at all? A claim that
+    # the tests pass ("All tests pass.") is completion language too.
+    if not COMPLETION_RE.search(claim) and not TESTS_CLAIM_RE.search(claim):
         emit_pass_through()
 
     # F2 — PRE-REGISTERED GATES, checked BEFORE the model is consulted.

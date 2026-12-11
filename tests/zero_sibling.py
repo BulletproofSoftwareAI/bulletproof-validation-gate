@@ -154,7 +154,7 @@ def main():
               % (rc, out, err[-300:]))
         check("1. the refusal says what evidence is missing",
               reason.startswith(HEAD) and "no command with its output" in reason
-              and "To satisfy this, show" in reason, repr(reason))
+              and "To satisfy this, run the command" in reason, repr(reason))
         check("1. the refusal does not name the judge",
               not any(w in reason for w in ("judge", "Ollama", "backend", "Verifier")),
               repr(reason))

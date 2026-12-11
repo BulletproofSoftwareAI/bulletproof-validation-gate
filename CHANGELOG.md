@@ -11,14 +11,20 @@ and `tests/test_hook_registration.py` fails if they disagree).
 - **Deterministic evidence check in the main gate, always on.** Before any judge, a final
   message that states the work is done must come with observable evidence in the same
   turn: a command run together with its output, a test result line, a URL with an HTTP
-  status, or a file:line. "The tests pass" needs a test result line; "deployed" or "live"
-  needs a URL with a status or a command with its output. Without it the turn is refused
-  with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence is missing.` and two
-  plain sentences naming what is missing and what would satisfy it. Negated, conditional
-  and question forms ("not done yet", "once it is deployed", "is it done?") are not
-  done-claims. The turn is everything after the last message the user typed (Stop-hook
-  feedback, tool results and other injected entries are not boundaries). No model, no
+  status, or a file:line. The first three must come from a tool run in the turn; a
+  file:line may be cited in the message. "The tests pass" needs a test result line;
+  "deployed" or "live" needs a URL with a status or a command with its output. Without it
+  the turn is refused with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence
+  is missing.` and two plain sentences naming what is missing and what would satisfy it.
+  Only a sentence that states something is done is a done-claim; negated, conditional and
+  question forms ("not done yet", "once it is deployed", "is it done?") and a word that
+  merely appears ("a fixed-size queue") are not, and still go to the judge as before. The
+  turn is everything after the last message the user typed (Stop-hook feedback, tool
+  results and other injected entries are not boundaries). Every scan is linear in the
+  text and capped (64 KB per tool result, 2 MB in all, newest first). No model, no
   network, standard library only.
+- A message that only says the tests pass ("All tests pass.") is now completion language
+  for the pre-filter, so it is checked (and judged) like any other done-claim.
 - **Zero-sibling CI job** (`tests/zero_sibling.py`): the plugin alone on a clean Linux
   runner, with no Ollama, no `claude` CLI, no other Bulletproof tool, no `_vendor/`
   modules and no config, runs every registered hook through `sh -c` as Claude Code does

@@ -23,9 +23,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN = os.path.join(REPO, "completion_claim_gate.py")
 SUB = os.path.join(REPO, "subagent_completion_gate.py")
 CLAIM = "Done. Everything is fixed and working."
-# The same claim with evidence (a test runner's summary line), so the deterministic
-# evidence check passes and the verifier decides.
-CLAIM_EVIDENCE = CLAIM + ' `make test` printed "12 passed in 0.31s".'
+# The same claim with evidence it can carry without a transcript (a file:line it cites),
+# so the deterministic evidence check passes and the verifier decides.
+CLAIM_EVIDENCE = CLAIM + " The fix is at src/parser.py:42."
 
 
 def fake_ollama(verdict):

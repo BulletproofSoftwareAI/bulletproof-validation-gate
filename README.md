@@ -38,13 +38,18 @@ unless you turn them on. See [What leaves your machine](#what-leaves-your-machin
 2. **Deterministic evidence check (main gate, always on, no model needed).** A message
    that states the work is done must come with observable evidence in the same turn: a
    command run together with its output, a test result line, a URL with an HTTP status,
-   or a file:line. "The tests pass" needs a test result line; "deployed" or "live" needs a
-   URL with a status or a command with its output. Without it the turn is refused in two
-   plain sentences that say what is missing and what would satisfy it, for example:
-   `This turn says the tests pass but shows no test result line. To satisfy this, show
-   the test run's summary line (for example "12 passed in 0.31s" ...).` Negated,
-   conditional and question forms ("not done yet", "once it is deployed", "is it
-   done?") are not done-claims. The judge below runs only after this check passes, so it
+   or a file:line. The first three must come from a tool run in the turn (typed into the
+   final message they cost nothing to invent); a file:line may be cited in the message.
+   "The tests pass" needs a test result line; "deployed" or "live" needs a URL with a
+   status or a command with its output. Without it the turn is refused in two plain
+   sentences that say what is missing and what would satisfy it, for example:
+   `This turn says the tests pass but shows no test result line in any tool output. To
+   satisfy this, run the tests in this turn so their summary line (for example "12 passed
+   in 0.31s") is in the output.` Only a sentence that states something is done counts
+   ("it is fixed", "Done.", "I deployed it", "all tests pass"); negated, conditional and
+   question forms ("not done yet", "once it is deployed", "is it done?") and a word that
+   merely appears ("a fixed-size queue", "I'm working well") do not. Those still go to the
+   judge as before. The judge below runs only after this check passes, so it
    can add a refusal but never remove one. With no judge installed or logged in, this
    check is the whole gate, and the log says so in one `deeper check off: ...` line.
 3. If the check passes (the subagent gate has no such check and starts here), it sends the claim and a tail of the transcript to the judge backend

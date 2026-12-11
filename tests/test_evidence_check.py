@@ -5,7 +5,8 @@
               not a done-claim; judge unavailable; judge available but disagreeing
               (the stricter result wins, in both directions)
   E-10..E-19  what counts as evidence and what does not (end to end)
-  E-20..E-39  in-process unit tests of the pure helpers
+  E-20..E-32  in-process unit tests of the pure helpers, including linear-time scans of
+              hostile tool output
 
 No test reaches a real model, the network or a metered API: "judge unavailable" is
 `auto` with no Ollama answering (a free port) and no `claude` on PATH.
@@ -17,6 +18,7 @@ sys.dont_write_bytecode = True
 import os  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
+import time  # noqa: E402
 import unittest  # noqa: E402
 
 import _harness as H  # noqa: E402
@@ -82,8 +84,8 @@ class Fixtures(EvidenceCase):
         run = self.gate(DONE, sid="e01", **NO_JUDGE)
         body = self.assertEvidenceRefusal(run, "says the work is done",
                                           "no command with its output", "file:line")
-        self.assertIn("To satisfy this, show the command that proves it together with its output",
-                      body)
+        self.assertIn("To satisfy this, run the command that proves it so its output is in this "
+                      "turn, or cite the file:line you checked.", body)
         v = self.verdict()
         self.assertEqual((v["verdict"], v["backend"]), ("FAIL", "deterministic"))
         self.assertEqual(v["evidence"]["missing"], ["general"])
@@ -174,19 +176,26 @@ class WhatCounts(EvidenceCase):
                         **NO_JUDGE)
         self.assertEqual(run.decision, "pass", run.out)
 
-    def test_E_11_url_with_status_in_the_message(self):
-        run = self.gate(DEPLOYED + " https://example.com/health returns 200.", sid="e11",
-                        **NO_JUDGE)
+    def test_E_11_url_with_status_in_tool_output(self):
+        recs = bash("t1", "curl -s -o /dev/null -w '%{http_code} %{url_effective}' "
+                          "https://example.com/health", "200 https://example.com/health")
+        run = self.gate(DEPLOYED, recs, sid="e11", **NO_JUDGE)
         self.assertEqual(run.decision, "pass", run.out)
+        self.assertEqual(self.verdict()["evidence"]["found"], ["command", "url"])
 
     def test_E_12_deploy_claim_without_url_or_command_names_both(self):
         run = self.gate(DEPLOYED + " See src/app.py:3.", sid="e12", **NO_JUDGE)
         self.assertEvidenceRefusal(run, "it is deployed or live",
                                    "no URL with an HTTP status and no command output")
 
-    def test_E_13_command_quoted_in_a_fenced_block(self):
-        msg = "Done.\n\n```\n$ make check\nall 7 checks ok\n```"
-        self.assertEqual(self.gate(msg, sid="e13", **NO_JUDGE).decision, "pass")
+    def test_E_13_output_typed_into_the_message_is_not_evidence(self):
+        # Command, test and URL evidence must come from a tool run in the turn: typed into
+        # the final message they cost nothing to invent.
+        for i, msg in enumerate((
+                "Done.\n\n```\n$ make check\nall 7 checks ok\n```",
+                "All tests pass: 12 passed in 0.31s",
+                DEPLOYED + " https://example.com/health returns 200.")):
+            self.assertEvidenceRefusal(self.gate(msg, sid="e13-%d" % i, **NO_JUDGE))
 
     def test_E_14_evidence_from_an_earlier_turn_does_not_count(self):
         recs = bash("t0", "make test", "12 passed in 0.31s") + [user_prompt("now ship it")]
@@ -268,14 +277,23 @@ def tearDownModule():
 class Helpers(unittest.TestCase):
     def test_E_20_done_claims(self):
         for msg in (DONE, TESTS_DONE, DEPLOYED, "No regressions, everything is fixed.",
-                    "It should work now.", "The fix is in place."):
+                    "It should work now.", "The fix is in place.", "I fixed the parser.",
+                    "We've deployed the new build.", "- Fixed the off-by-one in the parser",
+                    "The site is now live.", "It's working now.", "All tests pass.",
+                    "Everything is up and running.", "This closes #12."):
             self.assertTrue(g.done_claim_spans(msg), msg)
 
     def test_E_21_not_done_claims(self):
         for msg in ("The migration is not done yet.", "I'm working on it.", "Is it done?",
                     "Once it is deployed I will check.", "It will be fixed in the next PR.",
                     "I haven't verified it.", "Run `make done` next.",
-                    "```\nstatus: done\n```", "Here is the list of files you asked for."):
+                    "```\nstatus: done\n```", "Here is the list of files you asked for.",
+                    # ordinary answers that only contain a completion word (review of #15)
+                    "A Promise resolves once the async work is complete.",
+                    "Hi! I'm working well today. What would you like to build?",
+                    "Ready to start whenever you are.", "It uses a queue that is fixed-size.",
+                    "When the build is done, run the tests.", "Let me get you all set up.",
+                    "The function returns once the download is complete."):
             self.assertEqual(g.done_claim_spans(msg), [], msg)
 
     def test_E_22_claim_categories(self):
@@ -296,16 +314,20 @@ class Helpers(unittest.TestCase):
             self.assertFalse(g._TEST_STRICT_RE.search(t), t)
 
     def test_E_24_a_claim_is_not_its_own_evidence(self):
-        self.assertEqual(g.find_evidence("All 12 tests passed and it is done.", []), {})
-        self.assertEqual(g.find_evidence("Deployed; the site is up and running.", []), {})
+        for msg in ("All 12 tests passed and it is done.", "Deployed; the site is up and running.",
+                    "Done: 12 passed in 0.31s", "Live: https://example.com/health 200",
+                    "Done.\n```\n$ make\nok\n```"):
+            self.assertEqual(g.find_evidence(msg, []), {}, msg)
+        self.assertEqual(g.find_evidence("Fixed at src/app.py:42.", []),
+                         {"fileline": "file:line cited in the message"})
 
     def test_E_25_url_status(self):
         for t in ("https://x.com/health 200", "https://a.b/c → 200", "200 https://a.b/c",
                   "https://a.b/c (200)", "https://a.b/c 200 OK", "https://a.b/c returns 404 for all",
                   "https://a.b:8443/c: 503", "curl https://a.b/c -> HTTP/2 301"):
-            self.assertTrue(g._URL_STATUS_RE.search(t), t)
+            self.assertTrue(g._has_url_status(t), t)
         for t in ("https://x.com has 300 users", "https://a.b/c and 2024 more", "see https://a.b/c"):
-            self.assertFalse(g._URL_STATUS_RE.search(t), t)
+            self.assertFalse(g._has_url_status(t), t)
 
     def test_E_26_file_line(self):
         for t in ("see src/app.py:42", "/srv/app/foo.py:12:3", "~/x/y.sh:3", "README.md:1"):
@@ -320,7 +342,8 @@ class Helpers(unittest.TestCase):
         self.assertEqual(len(sentences(chk["reason"])), 2, chk["reason"])
         self.assertTrue(chk["reason"].startswith(
             "This turn says the tests pass and it is deployed or live but shows no test result "
-            "line and no URL with an HTTP status and no command output."), chk["reason"])
+            "line in any tool output and no URL with an HTTP status and no command output."),
+            chk["reason"])
 
     def test_E_28_turn_reader_boundaries(self):
         import json  # noqa: PLC0415
@@ -344,6 +367,32 @@ class Helpers(unittest.TestCase):
         os.mkfifo(fifo)
         self.assertEqual(g.read_turn_entries(fifo), [])
         self.assertEqual(g.read_turn_entries(None), [])
+
+    def test_E_31_hostile_tool_output_is_scanned_in_linear_time(self):
+        # Review of #15: one regex over comma-joined URLs backtracked quadratically
+        # (64 KB took 77 s and ended in the backstop's block).
+        def result(text):
+            return {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "x", "content": text}]}}
+        hostile = {
+            "comma-urls": ",".join("https://example.com/a%d" % i for i in range(2400)),
+            "http-run": "http://" * 10000,
+            "dots": "a." * 40000,
+            "path-dots": "/a.b" * 20000,
+            "colons": "a.py:" * 15000,
+            "numbers": "12 tests " * 8000,
+        }
+        for name, text in hostile.items():
+            start = time.monotonic()
+            g.find_evidence(DONE, [result(text)] * 40)
+            self.assertLess(time.monotonic() - start, 5.0, name)
+
+    def test_E_32_scan_budget_reads_newest_output_first(self):
+        old = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "o", "content": "x" * 60000}]}}
+        new = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "n", "content": "Ran 3 tests in 0.01s"}]}}
+        self.assertIn("test", g.find_evidence(TESTS_DONE, [old] * 100 + [new]))
 
     def test_E_30_never_raises(self):
         for msg in (None, 42, "", "done"):
