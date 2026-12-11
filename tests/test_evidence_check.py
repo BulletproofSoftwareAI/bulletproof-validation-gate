@@ -13,6 +13,8 @@
   E-40..E-46  review 3: blank-line tool output, the newest test run decides, common pass
               summaries, a statement before a question, decimals and hedges, a deeply
               nested transcript line, and an internal error that must not wave a claim through
+  E-47..E-50  review 4: failure and zero-test wording, a newer failing test command,
+              hedges and conditions, and deeply nested block content
 
 No test reaches a real model, the network or a metered API: "judge unavailable" is
 `auto` with no Ollama answering (a free port) and no `claude` on PATH.
@@ -557,6 +559,62 @@ class Round3(unittest.TestCase):
         self.assertEqual((chk["verdict"], chk["tier"], chk["error"]),
                          ("FAIL", "possible", "RuntimeError"))
         self.assertEqual(len(sentences(chk["reason"])), 2)
+
+
+
+# --- E-47..E-50: review 4 of #15 ------------------------------------------------------------
+
+class Round4(unittest.TestCase):
+    def test_E_47_failure_and_zero_test_wording_is_not_a_pass(self):
+        for cmd, out in (("./run", "5 tests failed, 0 passed"),
+                         ("./run", "Summary: 4 checks passed, 2 checks failed"),
+                         ("mocha", "  0 passing (2ms)"),
+                         ("cargo test", "test result: ok. 0 passed; 0 failed"),
+                         ("make test", "12 passed in 0.3s\nmake: *** [test] Error 1")):
+            chk = g.evidence_check(TESTS_DONE, bash("a", cmd, out))
+            self.assertEqual(chk["verdict"], "FAIL", out)
+        for cmd, out in (("pytest", "12 passed in 0.31s"), ("./t", "3 passed, 0 errors in 0.2s"),
+                         ("cargo test", "test result: ok. 10 passed; 0 failed")):
+            self.assertEqual(g.evidence_check(TESTS_DONE, bash("a", cmd, out))["verdict"], "PASS",
+                             out)
+
+    def test_E_48_a_newer_failing_test_command_without_a_summary_line_decides(self):
+        older_pass = bash("a", "pytest", "12 passed in 0.31s")
+        for out in ("ERROR tests/x.py - ImportError\n1 error in 0.12s", "no tests ran in 0.01s"):
+            chk = g.evidence_check(TESTS_DONE, older_pass + bash("b", "pytest -q", out))
+            self.assertEqual(chk["verdict"], "FAIL", out)
+
+    def test_E_49_hedges_futures_and_conditions_are_not_claims(self):
+        for msg in ("It'll be done tomorrow.", "It might be fixed upstream.",
+                    "After it's merged, I'll tag the release.",
+                    "Please confirm the server is up and running before I continue."):
+            self.assertIsNone(g.claim_tier(msg), msg)
+        for msg in ("I ran the check and it's fixed.", "After this change everything is fixed.",
+                    "Once deployed, it is live at https://example.com."):
+            self.assertEqual(g.claim_tier(msg), "strict", msg)
+
+    def test_E_50_deeply_nested_block_content_never_raises(self):
+        import json  # noqa: PLC0415
+        deep = "x"
+        for _ in range(3000):
+            deep = {"type": "text", "content": [deep]}
+        path = os.path.join(HOME, "deep2.jsonl")
+        line = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "z", "content": [deep]}]}}
+        with open(path, "w") as fh:
+            fh.write(json.dumps(user_prompt("go")) + "\n")
+            fh.write("\n".join(json.dumps(r) for r in bash("d", "make", "built")) + "\n")
+            try:
+                fh.write(json.dumps(line) + "\n")
+            except RecursionError:
+                fh.write('{"type": "user", "message": {"role": "user", "content": ['
+                         '{"type": "tool_result", "tool_use_id": "z", "content": ['
+                         + '{"type": "text", "content": [' * 3000 + '"x"' + "]}" * 3000
+                         + "]}]}}\n")
+        entries = g.read_turn_entries(path)
+        chk = g.evidence_check(DONE, entries)
+        self.assertIn(chk["verdict"], ("PASS", "FAIL"))
+        self.assertIn("command", chk["found"])
 
 
 if __name__ == "__main__":

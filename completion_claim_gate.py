@@ -2521,8 +2521,10 @@ NEGATION_WINDOW = 80
 _NEGATION_RE = re.compile(
     r"\b(?:not|never|no(?!\s+doubt)|nothing|none|cannot|can't|won't|isn't|aren't|wasn't|"
     r"weren't|haven't|hasn't|hadn't|don't|doesn't|didn't|yet to|once|until|unless|if|whether|"
-    r"when|will|to be|needs? to|must|before|so that|neither|nor|almost|nearly|partially|"
-    r"partly|half|mostly)\b(?:\s+[\w'-]+){0,4}\s*$", re.I)
+    r"when|will|'ll|to be|needs? to|must|before|so that|neither|nor|almost|nearly|partially|"
+    r"partly|half|mostly|might|may|could|would|should|shall|going to|gonna|hope|hopefully|"
+    r"expect|probably|maybe|perhaps|please|ensure|make sure)\b"
+    r"(?:\s+[\w'-]+){0,4}\s*$", re.I)
 _INNER_NEGATION_RE = re.compile(r"n't\b|\b(?:not|never|no|yet to)\b", re.I)
 _NC = r"(?![\w'-])(?!\s+(?:nothing|none)\b)"   # not "fixed-size", not "deployed nothing"
 _BULLET = r"^[\s*\-\u2022>#\d.)]*"
@@ -2602,9 +2604,17 @@ _TEST_LOOSE_RE = re.compile(
 # Any failure, or no tests at all, in the same output: then it is a test result, but not a
 # passing one.
 _TEST_FAIL_RE = re.compile(
-    r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?|errors?)\b|\bFAILED\b"
+    r"\b[1-9]\d*[ \t]+(?:[\w-]+[ \t]+){0,2}(?:failed|failing|failures?|errors?)\b|\bFAILED\b"
     r"|^[ \t]*(?:FAIL|not ok)\b|---[ \t]+FAIL:|\bfailures?[ \t]*[:=][ \t]*[1-9]|\bFailed!"
-    r"|^Ran 0 tests\b|\b(?i:no tests ran)\b", re.M)
+    r"|\b(?i:failed|errors?)[ \t]*[:=][ \t]*[1-9]"
+    r"|(?<![\d.])\b0[ \t]+(?:[\w-]+[ \t]+)?(?:passed|passing|tests?\b)"
+    r"|^Ran 0 tests\b|\b(?i:no tests ran|no tests (?:were )?(?:found|collected))\b"
+    r"|\*\*\*[^\n]{0,80}\bError [1-9]", re.M)                    # make: *** [test] Error 1
+# A command that runs tests: its newest output decides even without a summary line we know.
+_TEST_CMD_RE = re.compile(
+    r"\b(?:pytest|py\.test|unittest|tox|nox|jest|vitest|mocha|karma|rspec|phpunit|ctest|"
+    r"go[ \t]+test|cargo[ \t]+(?:test|nextest)|dotnet[ \t]+test|(?:npm|pnpm|yarn|bun)[ \t]+"
+    r"(?:run[ \t]+)?test|make[ \t]+(?:[\w-]+[ \t]+){0,3}(?:test|check)\b|test_[\w-]+\.(?:py|sh)\b)")
 
 _URL_RE = r"https?://[^\s<>()\[\]'\"`]+"
 # A URL with an HTTP status: after a status word or an arrow ("returns 200", "-> 404"), or
@@ -2671,6 +2681,9 @@ _QUESTION_START_RE = re.compile(
     r"^\W*(?:is|are|was|were|do|does|did|has|have|had|can|could|should|would|will|shall|may|"
     r"might|must|what|why|how|when|where|who|which|whether|if|any|anything|want|shall)\b", re.I)
 _CLAUSE_SPLIT_RE = re.compile(r"[,;:\u2014\u2013]|\s-\s")
+_SUBORDINATE_START_RE = re.compile(
+    r"^\W*(?:after|once|when|whenever|if|until|unless|before|as soon as|until)\b[^,\n]{0,200},",
+    re.I)
 
 
 def _claim_sentences(message: str):
@@ -2690,6 +2703,9 @@ def _claim_sentences(message: str):
             if not head.strip() or _QUESTION_START_RE.match(head):
                 continue
             sentence = head
+        m = _SUBORDINATE_START_RE.match(sentence)
+        if m:
+            sentence = sentence[m.end():]
         yield sentence
 
 
@@ -2738,17 +2754,20 @@ def claim_categories(message: str) -> list:
     return [c for c in ("tests", "deploy") if c in cats] or ["general"]
 
 
-def _block_text(block) -> str:
+BLOCK_TEXT_MAX_DEPTH = 8   # nested content deeper than this is not text a tool printed
+
+
+def _block_text(block, depth: int = 0) -> str:
     if isinstance(block, str):
         return block
-    if isinstance(block, dict):
+    if isinstance(block, dict) and depth < BLOCK_TEXT_MAX_DEPTH:
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             return block["text"]
         c = block.get("content")
         if isinstance(c, str):
             return c
         if isinstance(c, list):
-            return "\n".join(_block_text(b) for b in c)
+            return "\n".join(_block_text(b, depth + 1) for b in c)
     return ""
 
 
@@ -2821,11 +2840,12 @@ def read_turn_entries(transcript_path) -> list:
     for line in reversed(lines):
         try:
             obj = json.loads(line)
-        except (ValueError, RecursionError):
+            if not isinstance(obj, dict):
+                continue
+            boundary = _is_turn_boundary(obj)
+        except (ValueError, RecursionError, TypeError, AttributeError):
             continue
-        if not isinstance(obj, dict):
-            continue
-        if _is_turn_boundary(obj):
+        if boundary:
             break
         if obj.get("type") in ("user", "assistant"):
             entries.append(obj)
@@ -2880,7 +2900,7 @@ def find_evidence(message: str, entries) -> dict:
                 refused = b.get("is_error") is True and _REFUSED_CALL_RE.search(out[:300])
                 has_output = bool(out.strip()) and not _NO_OUTPUT_RE.match(out) and not refused
                 if has_output:
-                    texts_out.append(out)
+                    texts_out.append((out, bool(_TEST_CMD_RE.search(cmd[:2000]))))
                 if (has_output and "command" not in found
                         and (name in COMMAND_TOOLS or cmd)):
                     found["command"] = f"{name or 'tool'} call with output"
@@ -2890,17 +2910,20 @@ def find_evidence(message: str, entries) -> dict:
     if isinstance(message, str):
         texts_msg.append(message)
     budget = EVIDENCE_SCAN_BUDGET
-    for text in reversed(texts_out):          # newest first, within a total budget
+    for text, test_cmd in reversed(texts_out):   # newest first, within a total budget
         if budget <= 0 or all(k in found for k in ("test", "url", "fileline")):
             break
         budget -= len(text)
-        if "test" not in found and (_TEST_STRICT_RE.search(text)
-                                    or _TEST_LOOSE_RE.search(text)):
-            # the newest test result decides: an older passing run does not count
-            # once a later one shows failures
-            found["test"] = "test result line in tool output"
-            if not _TEST_FAIL_RE.search(text):
-                found["test_pass"] = "passing test result in tool output"
+        if "test" not in found:
+            # the newest test result decides: an older passing run does not count once a
+            # later one shows failures, ran no tests, or (from a test command) printed
+            # failures without a summary line we recognise
+            summary = bool(_TEST_STRICT_RE.search(text) or _TEST_LOOSE_RE.search(text))
+            failing = bool(_TEST_FAIL_RE.search(text)) if (summary or test_cmd) else False
+            if summary or failing:
+                found["test"] = "test result line in tool output"
+                if summary and not failing:
+                    found["test_pass"] = "passing test result in tool output"
         if "url" not in found and _has_url_status(text):
             found["url"] = "URL with a status in tool output"
         if "fileline" not in found and _has_file_line(text):

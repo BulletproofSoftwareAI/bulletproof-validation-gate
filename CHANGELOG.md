@@ -21,7 +21,7 @@ and `tests/test_hook_registration.py` fails if they disagree).
   the work is done ("Done.", "Task complete.", "I fixed the parser", "all tests pass") is
   refused without evidence whatever a judge says; completion wording that may not be a
   claim about this turn ("Phase 1 was completed by the previous team") goes to the judge
-  as before, and is refused without evidence only when there is no judge. Negated,
+  as before, and is refused without evidence only when there is no judge. Negated, hedged,
   conditional and question forms, code, and a word that merely appears ("a fixed-size
   queue") are not claims. The turn is everything after the last message the user typed
   (Stop-hook feedback, tool results and other injected entries are not boundaries). Every
