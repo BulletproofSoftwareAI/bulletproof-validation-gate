@@ -10,7 +10,8 @@ the refusal says which kind is missing and what would satisfy it; looser
 completion wording is left to the judge, or refused the same way when there is
 no judge. Only when the check passes is the claim routed to a
 judge model (LOCAL Ollama by default) for adversarial verification, which can
-only add a refusal. With no judge available at all under `auto`, the gate runs
+only add a refusal (looser wording without evidence is the judge's alone to
+read). With no judge available at all under `auto`, the gate runs
 deterministic-only and logs one "deeper check off" line saying how to turn the
 judge on.
 
@@ -2496,7 +2497,8 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
 # deployed or live needs a URL with a status or a command with its output; any other
 # done-claim needs any one kind. A missing kind is a refusal that says, in two
 # sentences, what is missing and what would satisfy it. A judge, when one is available,
-# runs only after this check passes and can only make the outcome stricter.
+# runs only after this check passes and can only make the outcome stricter; the one
+# exception is a POSSIBLE-tier claim without evidence, which the judge reads instead.
 #
 # "The turn" is every transcript entry after the last genuine user message (Stop-hook
 # feedback, other harness-injected meta entries and tool_result carriers are not
@@ -2510,7 +2512,7 @@ COMMAND_TOOLS = ("Bash", "PowerShell")
 
 MESSAGE_SCAN_CAP = 64 * 1024             # head+tail of the final message that is scanned
 _FENCE_LINE_RE = re.compile(r"^\s{0,3}(?:```|~~~)")
-_SENTENCE_RE = re.compile(r"[^.!?\n]+(?:[.!?]+|$)", re.M)
+_SENTENCE_RE = re.compile(r"(?:[^.!?\n]|(?<=\d)\.(?=\d))+(?:[.!?]+|$)", re.M)
 # A negation or condition at most four words before the phrase ("not yet done", "once the
 # async work is complete", "will be fixed"). Punctuation in between ends it: "No
 # regressions, all fixed" is a claim, and so is "there is no doubt it is fixed". Applied to
@@ -2519,7 +2521,8 @@ NEGATION_WINDOW = 80
 _NEGATION_RE = re.compile(
     r"\b(?:not|never|no(?!\s+doubt)|nothing|none|cannot|can't|won't|isn't|aren't|wasn't|"
     r"weren't|haven't|hasn't|hadn't|don't|doesn't|didn't|yet to|once|until|unless|if|whether|"
-    r"when|will|to be|needs? to|must|before|so that)\b(?:\s+[\w'-]+){0,4}\s*$", re.I)
+    r"when|will|to be|needs? to|must|before|so that|neither|nor|almost|nearly|partially|"
+    r"partly|half|mostly)\b(?:\s+[\w'-]+){0,4}\s*$", re.I)
 _INNER_NEGATION_RE = re.compile(r"n't\b|\b(?:not|never|no|yet to)\b", re.I)
 _NC = r"(?![\w'-])(?!\s+(?:nothing|none)\b)"   # not "fixed-size", not "deployed nothing"
 _BULLET = r"^[\s*\-\u2022>#\d.)]*"
@@ -2537,7 +2540,10 @@ _STATUS = (r"(?:done|fixed|resolved|complete|completed|finished|deployed|verifie
            r"merged|live|in place|up and running|good to go|all set)")
 STRICT_CLAIM_RES = (
     re.compile(_BULLET + r"(?:(?:all|everything|now|successfully|finally)\s+)*(?:done|fixed|"
-               r"resolved|completed?|finished|deployed|verified|shipped|merged)" + _NC, re.I),
+               r"resolved|completed?|finished|deployed|verified|shipped|merged)" + _NC
+               + r"(?=[ \t]*(?:$|[.,;:!)\u2014\u2013-])|[ \t]+(?:the|a|an|it|this|that|these|"
+               r"those|all|both|every|each|my|our|your|in|on|to|at|by|for|from|with|via|into|"
+               r"and|as|now|successfully|again|locally|upstream)\b)", re.I),
     re.compile(r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:now|also|just|successfully|finally|"
                r"already)\s+)*(?:fixed|resolved|completed|finished|deployed|verified|shipped|"
                r"merged)" + _NC, re.I),
@@ -2571,28 +2577,34 @@ DEPLOY_CLAIM_RE = re.compile(
 # Test-runner summary lines. STRICT: the shapes runners print, safe to accept from a
 # message too ("12 passed in 0.31s", not "all 12 tests passed"). LOOSE: only accepted in
 # tool output, or inside a fenced block of a message (quoted output).
+# Whitespace inside these never crosses a line ([ \t], not \s) and every repeat is bounded,
+# so a scan is linear even over output made of blank lines or repeated fragments.
 _TEST_STRICT_RE = re.compile(
-    r"\b\d+ (?:passed|failed)(?:, \d+ \w+)* in [\d.]+s"   # pytest
-    r"|^Ran \d+ tests? in [\d.]+s"                           # unittest
-    r"|^\s*Tests?(?: Files)?:?\s+(?:\d+ \w+, )*\d+ (?:passed|failed)"  # jest / vitest
-    r"|^(?:ok|FAIL)\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$"     # go test
-    r"|^\s*---\s+(?:PASS|FAIL):\s+\S+\s+\([\d.]+s\)"
-    r"|\btest result: (?:ok|FAILED)\."                     # cargo
-    r"|^\s*\d+ (?:passing|failing|pending)\b"              # mocha
-    r"|\b\d+ examples?, \d+ failures?"                     # rspec
-    r"|^OK \(\d+ tests?"                                   # phpunit
-    r"|\b(?:Passed|Failed)!\s+-\s+Failed:\s+\d+",          # dotnet
+    r"\b\d+ (?:passed|failed)(?:, \d+ \w+){0,8} in [\d.]+s"   # pytest
+    r"|^Ran \d+ tests? in [\d.]+s"                              # unittest
+    r"|^[ \t]*Tests?(?: Files)?:?[ \t]+(?:\d+ \w+, ){0,8}\d+ (?:passed|failed)"  # jest / vitest
+    r"|^(?:ok|FAIL)[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\))[ \t]*$"     # go test
+    r"|^[ \t]*---[ \t]+(?:PASS|FAIL):[ \t]+\S+[ \t]+\([\d.]+s\)"
+    r"|\btest result: (?:ok|FAILED)\."                        # cargo
+    r"|^[ \t]*\d+ (?:passing|failing|pending)\b"              # mocha
+    r"|\b\d+ examples?, \d+ failures?"                        # rspec
+    r"|^OK \(\d+ tests?"                                      # phpunit
+    r"|\b(?:Passed|Failed)![ \t]+-[ \t]+Failed:[ \t]+\d+",       # dotnet
     re.M)
 _TEST_LOOSE_RE = re.compile(
-    r"\b\d+\s+(?:tests?|specs?|checks?|examples?|cases?|assertions?)\b[^\n]{0,40}?"
+    r"\b\d+[ \t]+(?:tests?|specs?|checks?|examples?|cases?|assertions?)\b[^\n]{0,40}?"
     r"\b(?:pass(?:ed|ing)?|ok|succeeded)\b"
-    r"|\bpassed\s*[:=]\s*[1-9]\d*"
-    r"|^\s*ok \d+\b",                                    # TAP
+    r"|\b(\d+)/\1[ \t]+(?:(?:tests?|checks?|cases?)[ \t]+)?passed\b"   # "11/11 passed"
+    r"|\bpass(?:ed)?[ \t]*[:=][ \t]*[1-9]\d*"
+    r"|\b[1-9]\d*[ \t]+passed\b[^\n]{0,20}?\b0[ \t]+failed\b"           # "57 passed, 0 failed"
+    r"|^[ \t]*ok \d+\b",                                    # TAP
     re.M | re.I)
-# Any failure in the same output: then it is a test result, but not a passing one.
+# Any failure, or no tests at all, in the same output: then it is a test result, but not a
+# passing one.
 _TEST_FAIL_RE = re.compile(
-    r"\b[1-9]\d*\s+(?:failed|failing|failures?|errors?)\b|\bFAILED\b|^\s*(?:FAIL|not ok)\b"
-    r"|---\s+FAIL:|\bfailures?\s*[:=]\s*[1-9]|\bFailed!", re.M)
+    r"\b[1-9]\d*[ \t]+(?:failed|failing|failures?|errors?)\b|\bFAILED\b"
+    r"|^[ \t]*(?:FAIL|not ok)\b|---[ \t]+FAIL:|\bfailures?[ \t]*[:=][ \t]*[1-9]|\bFailed!"
+    r"|^Ran 0 tests\b|\b(?i:no tests ran)\b", re.M)
 
 _URL_RE = r"https?://[^\s<>()\[\]'\"`]+"
 # A URL with an HTTP status: after a status word or an arrow ("returns 200", "-> 404"), or
@@ -2655,14 +2667,29 @@ def _strip_code(text: str) -> str:
     return "\n".join(out)
 
 
+_QUESTION_START_RE = re.compile(
+    r"^\W*(?:is|are|was|were|do|does|did|has|have|had|can|could|should|would|will|shall|may|"
+    r"might|must|what|why|how|when|where|who|which|whether|if|any|anything|want|shall)\b", re.I)
+_CLAUSE_SPLIT_RE = re.compile(r"[,;:\u2014\u2013]|\s-\s")
+
+
 def _claim_sentences(message: str):
-    """The sentences of the message's prose that are not questions."""
+    """The sentences of the message's prose. Of a question, only a statement before it in
+    the same sentence counts ("Done, anything else?" -> "Done"; "Is it done?" -> nothing)."""
     if not isinstance(message, str):
         return
     for sm in _SENTENCE_RE.finditer(_strip_code(_cap_text(message, MESSAGE_SCAN_CAP))):
         sentence = sm.group(0)
-        if not sentence.strip() or sentence.rstrip().endswith("?"):
+        if not sentence.strip():
             continue
+        if sentence.rstrip().endswith("?"):
+            parts = _CLAUSE_SPLIT_RE.split(sentence)
+            if len(parts) < 2:
+                continue
+            head = parts[0]
+            if not head.strip() or _QUESTION_START_RE.match(head):
+                continue
+            sentence = head
         yield sentence
 
 
@@ -2794,7 +2821,7 @@ def read_turn_entries(transcript_path) -> list:
     for line in reversed(lines):
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(obj, dict):
             continue
@@ -2864,12 +2891,14 @@ def find_evidence(message: str, entries) -> dict:
         texts_msg.append(message)
     budget = EVIDENCE_SCAN_BUDGET
     for text in reversed(texts_out):          # newest first, within a total budget
-        if budget <= 0 or all(k in found for k in ("test_pass", "url", "fileline")):
+        if budget <= 0 or all(k in found for k in ("test", "url", "fileline")):
             break
         budget -= len(text)
-        if "test_pass" not in found and (_TEST_STRICT_RE.search(text)
-                                         or _TEST_LOOSE_RE.search(text)):
-            found.setdefault("test", "test result line in tool output")
+        if "test" not in found and (_TEST_STRICT_RE.search(text)
+                                    or _TEST_LOOSE_RE.search(text)):
+            # the newest test result decides: an older passing run does not count
+            # once a later one shows failures
+            found["test"] = "test result line in tool output"
             if not _TEST_FAIL_RE.search(text):
                 found["test_pass"] = "passing test result in tool output"
         if "url" not in found and _has_url_status(text):
@@ -2933,10 +2962,13 @@ def evidence_check(message: str, entries) -> dict:
                   f"To satisfy this, {_join(n[3] for n in needs)}.")
         return {"claim": True, "tier": tier, "verdict": "FAIL", "categories": cats,
                 "found": found, "missing": missing, "reason": reason}
-    except Exception as e:  # a bug here must not crash the hook; the judge still runs
-        return {"claim": False, "tier": None, "verdict": "PASS", "categories": [], "found": {},
-                "missing": [],
-                "reason": f"evidence check error ({type(e).__name__}); left to the judge"}
+    except Exception as e:  # a bug here must not crash the hook or wave the claim through:
+        # it counts as a possible claim with no evidence (the judge decides; none: refused)
+        need = _EVIDENCE_NEEDS["general"]
+        return {"claim": True, "tier": "possible", "verdict": "FAIL", "categories": ["general"],
+                "found": {}, "missing": ["general"], "error": type(e).__name__,
+                "reason": f"This turn says {need[1]} but shows {need[2]}. "
+                          f"To satisfy this, {need[3]}."}
 
 
 EVIDENCE_REFUSAL_HEAD = "COMPLETION-CLAIM GATE refused this turn's done-claim: evidence is missing."
@@ -3189,8 +3221,9 @@ def main() -> None:
             f"world-writable) or remove it.")
 
     # The deterministic evidence check runs first and always, judge or no judge. It
-    # decides alone when it refuses (a judge cannot overturn it) and when no judge is
-    # available; otherwise the judge runs after it and can only add a refusal.
+    # decides alone when it refuses a STRICT claim (a judge cannot overturn it) and when no
+    # judge is available; otherwise the judge runs after it and can only add a refusal,
+    # except for a POSSIBLE claim without evidence, which the judge reads (see below).
     check = evidence_check(claim, read_turn_entries(transcript_path))
     check_summary = {"verdict": check["verdict"], "claim": check["claim"],
                      "tier": check["tier"], "categories": check["categories"],

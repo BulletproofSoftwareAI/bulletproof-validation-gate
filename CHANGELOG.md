@@ -16,7 +16,8 @@ and `tests/test_hook_registration.py` fails if they disagree).
   "deployed" or "live" needs a URL with a status or a command with its output. Without it
   the turn is refused with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence
   is missing.` and two plain sentences naming what is missing and what would satisfy it.
-  Test output that shows failures does not prove the tests pass. A plain statement that
+  The newest test run decides: one that shows failures, or ran no tests, does not prove
+  the tests pass. A plain statement that
   the work is done ("Done.", "Task complete.", "I fixed the parser", "all tests pass") is
   refused without evidence whatever a judge says; completion wording that may not be a
   claim about this turn ("Phase 1 was completed by the previous team") goes to the judge
@@ -45,10 +46,12 @@ and `tests/test_hook_registration.py` fails if they disagree).
   but then fails, is still an outage and fails closed as before. The judge order is
   unchanged: Ollama, then the `claude` CLI on a subscription, then (opt-in only) a metered
   API, then deterministic-only.
-- **A judge adds to the evidence check and never replaces it.** The judge runs only after
-  the check passes, so the stricter result always wins: a judge PASS cannot let an
-  unevidenced claim through, and a judge FAIL still blocks a claim that has evidence.
-  When the check refuses, the judge is not asked (nothing is sent off the machine).
+- **A judge adds to the evidence check and never replaces it.** For a plain statement that
+  the work is done, the stricter result always wins: a judge PASS cannot let it through
+  without evidence, and a judge FAIL still blocks a claim that has evidence. When the
+  check refuses, the judge is not asked (nothing is sent off the machine). Looser
+  completion wording, which the check cannot tell from a non-claim, is the one case the
+  judge decides alone, as it did before this check existed; with no judge it is refused.
 - Verdict files and the telemetry event carry the check's result (`evidence`,
   `evidence_check`). The subagent gate and the intent judge are unchanged.
 

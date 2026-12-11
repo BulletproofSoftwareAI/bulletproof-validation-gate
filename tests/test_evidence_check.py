@@ -10,6 +10,9 @@
   E-33..E-39  claim tiers (strict claims are refused without evidence whatever the judge
               says; possible ones go to the judge, or are refused when there is none),
               failing test output, and linear scans of hostile final messages
+  E-40..E-46  review 3: blank-line tool output, the newest test run decides, common pass
+              summaries, a statement before a question, decimals and hedges, a deeply
+              nested transcript line, and an internal error that must not wave a claim through
 
 No test reaches a real model, the network or a metered API: "judge unavailable" is
 `auto` with no Ollama answering (a free port) and no `claude` on PATH.
@@ -388,7 +391,8 @@ class Helpers(unittest.TestCase):
         for name, text in hostile.items():
             start = time.monotonic()
             g.find_evidence(DONE, [result(text)] * 40)
-            self.assertLess(time.monotonic() - start, 5.0, name)
+            # 2 MB of output in all: a few seconds on a slow runner; quadratic was 77 s+
+            self.assertLess(time.monotonic() - start, 15.0, name)
 
     def test_E_32_scan_budget_reads_newest_output_first(self):
         old = {"type": "user", "message": {"role": "user", "content": [
@@ -475,6 +479,84 @@ class TierHelpers(unittest.TestCase):
         self.assertEqual(g.claim_tier("Notes:\n```\nuncl\nDone."), "strict")
         self.assertIsNone(g.claim_tier("```\nDone.\n```\nPlease review."))
         self.assertIsNone(g.claim_tier("Run `it is done` to see."))
+
+
+
+# --- E-40..E-46: review 3 of #15 ------------------------------------------------------------
+
+def _result(text, tid="x"):
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": text}]}}
+
+
+class Round3(unittest.TestCase):
+    def test_E_40_blank_lines_and_repeated_fragments_scan_in_linear_time(self):
+        # "^\\s*" let whitespace cross lines: 60k blank lines took 77 s through the hook
+        for text in ("\n" * 65536, " \n" * 32768, "1 passed, " * 6500, "Tests: 1 a, " * 5400,
+                     "ok\n" * 21000):
+            start = time.monotonic()
+            g.find_evidence(TESTS_DONE, [_result(text)] * 40)
+            for rx in (g._TEST_STRICT_RE, g._TEST_LOOSE_RE, g._TEST_FAIL_RE):
+                rx.search(text)
+            self.assertLess(time.monotonic() - start, 15.0, repr(text[:12]))
+
+    def test_E_41_the_newest_test_run_decides(self):
+        older_pass_newer_fail = [_result("3 passed in 0.10s", "a"),
+                                 _result("2 failed, 40 passed in 3.1s", "b")]
+        self.assertNotIn("test_pass", g.find_evidence(TESTS_DONE, older_pass_newer_fail))
+        older_fail_newer_pass = [_result("2 failed, 40 passed in 3.1s", "a"),
+                                 _result("42 passed in 3.0s", "b")]
+        self.assertIn("test_pass", g.find_evidence(TESTS_DONE, older_fail_newer_pass))
+        for out in ("Ran 0 tests in 0.000s\n\nNO TESTS RAN", "Ran 0 tests in 0.000s\n\nOK",
+                    "no tests ran in 0.01s"):
+            self.assertNotIn("test_pass", g.find_evidence(TESTS_DONE, [_result(out)]), out)
+
+    def test_E_42_common_pass_summaries_count(self):
+        for out in ("smoke_hooks: 11/11 passed", "zero_sibling: 10/10 passed",
+                    "test_gate.sh: 57 passed, 0 failed", "PASS: 32, FAIL: 0"):
+            self.assertIn("test_pass", g.find_evidence(TESTS_DONE, [_result(out)]), out)
+        for out in ("smoke_hooks: 10/11 passed", "=== 1 failed, 0 errors ==="):
+            self.assertNotIn("test_pass", g.find_evidence(TESTS_DONE, [_result(out)]), out)
+
+    def test_E_43_a_statement_before_a_question_is_still_a_claim(self):
+        for msg in ("Done \u2014 anything else?",
+                    "Everything is fixed and deployed, want me to open the PR?"):
+            self.assertEqual(g.claim_tier(msg), "strict", msg)
+        for msg in ("Is it fixed, or should I retry?", "Is it done?", "What is done, exactly?"):
+            self.assertIsNone(g.claim_tier(msg), msg)
+
+    def test_E_44_decimals_adjectives_and_hedges_are_not_strict_claims(self):
+        for msg in ("Version 1.4 fixed a related bug upstream, but ours is different.",
+                    "Merged PRs show in the changelog."):
+            self.assertNotEqual(g.claim_tier(msg), "strict", msg)
+        for msg in ("Neither background job is done.", "Almost done.", "Partially fixed."):
+            self.assertIsNone(g.claim_tier(msg), msg)
+        for msg in ("Merged the PR.", "Fixed the off-by-one in the parser.", "- Fixed: the parser"):
+            self.assertEqual(g.claim_tier(msg), "strict", msg)
+
+    def test_E_45_a_too_deeply_nested_transcript_line_is_skipped(self):
+        import json  # noqa: PLC0415
+        path = os.path.join(HOME, "deep.jsonl")
+        with open(path, "w") as fh:
+            fh.write(json.dumps(user_prompt("go")) + "\n")
+            fh.write("\n".join(json.dumps(r) for r in bash("d", "make", "built")) + "\n")
+            fh.write('{"type": "user", "x": ' + "[" * 200000 + "]" * 200000 + "}\n")
+        ids = [b.get("id") or b.get("tool_use_id") for e in g.read_turn_entries(path)
+               for b in g._entry_blocks(e) if b.get("type") in ("tool_use", "tool_result")]
+        self.assertEqual(ids, ["d", "d"])
+
+    def test_E_46_an_internal_error_is_an_unevidenced_possible_claim(self):
+        real = g.find_evidence
+        def boom(*_a):
+            raise RuntimeError("bug")
+        g.find_evidence = boom
+        try:
+            chk = g.evidence_check(DONE, [])
+        finally:
+            g.find_evidence = real
+        self.assertEqual((chk["verdict"], chk["tier"], chk["error"]),
+                         ("FAIL", "possible", "RuntimeError"))
+        self.assertEqual(len(sentences(chk["reason"])), 2)
 
 
 if __name__ == "__main__":
