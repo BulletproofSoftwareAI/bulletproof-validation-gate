@@ -27,3 +27,28 @@ jobs:
         run: bash tests/test_gate.sh
       - name: Unit and integration tests (hermetic; no Ollama, no network)
         run: python -m unittest discover -s tests -v
+  zero-sibling:
+    # The plugin alone on a clean machine: no Ollama, no claude CLI, no other Bulletproof
+    # tool, no _vendor modules, no config. Every registered hook runs through sh -c as
+    # Claude Code runs it, on the runner's own python3. A done-claim with no evidence must
+    # still be refused, and the refusal must name the missing evidence, not a judge.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: No siblings present
+        run: |
+          for tool in ollama claude; do
+            if PATH=/usr/bin:/bin command -v "$tool" >/dev/null; then
+              echo "::error::$tool is on PATH; this job must run with zero siblings"; exit 1
+            fi
+          done
+          if (exec 3<>/dev/tcp/127.0.0.1/11434) 2>/dev/null; then
+            echo "::error::something answers on the default Ollama port"; exit 1
+          fi
+          test ! -e _vendor
+          /usr/bin/python3 --version
+      - name: Gate alone refuses unevidenced done-claims
+        env:
+          ZERO_SIBLING_STRICT: "1"
+        run: /usr/bin/python3 tests/zero_sibling.py

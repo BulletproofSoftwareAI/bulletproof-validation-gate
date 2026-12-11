@@ -28,8 +28,11 @@ Hook timeouts are in SECONDS; the Stop gate needs at least 90.
 Keep the three .py files together: the gates import stop_chain.py (and the subagent
 gate imports completion_claim_gate.py) from their own directory.
 
-Requires a judge backend: Ollama running locally with a verifier model, or a
-logged-in claude CLI (VALIDATION_GATE_JUDGE; README "Choosing a judge backend"), e.g.:
+Without a judge the Stop gate still refuses done-claims that show no evidence
+(a command with its output, a test result, a URL with a status, or a file:line),
+and logs one "deeper check off" line. For the deeper check, add a judge backend:
+Ollama running locally with a verifier model, or a logged-in claude CLI
+(VALIDATION_GATE_JUDGE; README "Choosing a judge backend"), e.g.:
   ollama pull llama3.2:3b      # default
   ollama pull gemma4:26b       # recommended; set OLLAMA_VERIFIER_MODEL=gemma4:26b
 

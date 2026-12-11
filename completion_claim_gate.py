@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Stop hook: Verifier-backed completion claim gate.
 
-Scans the final assistant message for completion language. If matched,
-routes the claim to a LOCAL Ollama model for adversarial verification. The
-verifier is asked to DISPROVE the claim — to find evidence it lacks
-user-observable proof.
+Scans the final assistant message for completion language. If matched, a
+deterministic evidence check runs first, always, with or without a judge: a
+done-claim needs observable evidence in the same turn (a command with its
+output, a test result line, a URL with an HTTP status, or a file:line). When
+that is missing the turn is refused, and the refusal says which kind is missing
+and what would satisfy it. Only when the check passes is the claim routed to a
+judge model (LOCAL Ollama by default) for adversarial verification, which can
+only add a refusal. With no judge available at all under `auto`, the gate runs
+deterministic-only and logs one "deeper check off" line saying how to turn the
+judge on.
 
 Privacy default: the only network call this gate makes is to the Ollama
 endpoint (OLLAMA_URL, default http://localhost:11434). The optional second-
@@ -2471,6 +2477,381 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
         return ""
 
 
+# --- deterministic evidence check ------------------------------------------------
+#
+# Runs on every judged Stop, with or without a judge, and needs no model, no network and
+# no login. It answers one question: does a final message that claims the work is done
+# come with observable evidence in the same turn? Evidence is one of four kinds:
+#   command  a command-running tool call (Bash, or any tool whose input has a "command")
+#            whose result has real output; or a fenced block in an assistant message that
+#            starts with a "$ " prompt line and shows output under it;
+#   test     a test-runner result line (pytest, unittest, jest, go, cargo, mocha, ...);
+#   url      a URL together with an HTTP status;
+#   fileline a path:line reference such as src/app.py:42.
+# A claim that the tests pass needs a test result line; a claim that something is
+# deployed or live needs a URL with a status or a command with its output; any other
+# done-claim needs any one kind. A missing kind is a refusal that says, in two
+# sentences, what is missing and what would satisfy it. A judge, when one is available,
+# runs only after this check passes and can only make the outcome stricter.
+#
+# "The turn" is every transcript entry after the last genuine user message (Stop-hook
+# feedback, other harness-injected meta entries and tool_result carriers are not
+# boundaries; see stop_chain.py), plus the final message itself.
+
+EVIDENCE_TAIL_BYTES = 8 * 1024 * 1024    # read at most this much of the transcript's end
+EVIDENCE_TEXT_CAP = 64 * 1024            # scan at most head+tail of this size per text
+EVIDENCE_KINDS = ("command", "test", "url", "fileline")
+COMMAND_TOOLS = ("Bash", "PowerShell")
+
+_FENCE_RE = re.compile(r"```[^\n]*\n(.*?)(?:```|\Z)", re.S)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_SENTENCE_RE = re.compile(r"[^.!?\n]+(?:[.!?]+|$)", re.M)
+# A negation or condition at most three words before the phrase ("not yet done", "once it
+# is deployed", "will be fixed"). Punctuation in between ends it: "No regressions, all
+# fixed" is a claim.
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|no|nothing|none|cannot|can't|won't|isn't|aren't|wasn't|weren't|"
+    r"haven't|hasn't|hadn't|don't|doesn't|didn't|yet to|once|until|unless|if|whether|"
+    r"will|to be|needs? to|must|before)\b(?:\s+[\w'-]+){0,3}\s*$", re.I)
+_INNER_NEGATION_RE = re.compile(r"n't\b|\b(?:not|never|no|yet to)\b", re.I)
+_PROGRESSIVE_RE = re.compile(r"\bworking\s+(?:on|through|to|towards?)\b", re.I)
+
+TESTS_CLAIM_RE = re.compile(
+    r"\b(?:tests?|specs?|test suite|suite)\b[^.!?\n]{0,40}?\b(?:pass(?:es|ed|ing)?|green|"
+    r"succeed(?:s|ed)?)\b|\b(?:pass(?:es|ed|ing)?)\b[^.!?\n]{0,20}?\b(?:tests?|specs?)\b", re.I)
+DEPLOY_CLAIM_RE = re.compile(
+    r"\b(?:deployed|is live|now live|went live|up and running|reachable|published|"
+    r"in production)\b", re.I)
+
+# Test-runner summary lines. STRICT: the shapes runners print, safe to accept from a
+# message too ("12 passed in 0.31s", not "all 12 tests passed"). LOOSE: only accepted in
+# tool output, or inside a fenced block of a message (quoted output).
+_TEST_STRICT_RE = re.compile(
+    r"\b\d+ (?:passed|failed)(?:, \d+ \w+)* in [\d.]+s"   # pytest
+    r"|^Ran \d+ tests? in [\d.]+s"                           # unittest
+    r"|^\s*Tests?(?: Files)?:?\s+(?:\d+ \w+, )*\d+ (?:passed|failed)"  # jest / vitest
+    r"|^(?:ok|FAIL)\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$"     # go test
+    r"|^\s*---\s+(?:PASS|FAIL):\s+\S+\s+\([\d.]+s\)"
+    r"|\btest result: (?:ok|FAILED)\."                     # cargo
+    r"|^\s*\d+ (?:passing|failing|pending)\b"              # mocha
+    r"|\b\d+ examples?, \d+ failures?"                     # rspec
+    r"|^OK \(\d+ tests?"                                   # phpunit
+    r"|\b(?:Passed|Failed)!\s+-\s+Failed:\s+\d+",          # dotnet
+    re.M)
+_TEST_LOOSE_RE = re.compile(
+    r"\b\d+\s+(?:tests?|specs?|checks?|examples?|cases?|assertions?)\b[^\n]{0,40}?"
+    r"\b(?:pass(?:ed|ing)?|ok|succeeded|failed|failures?)\b"
+    r"|\b(?:passed|failed|failures)\s*[:=]\s*\d+"
+    r"|^\s*(?:not )?ok \d+\b",                             # TAP
+    re.M | re.I)
+
+_URL_RE = r"https?://[^\s<>()\[\]'\"`]+"
+# A URL with an HTTP status: after a status word or an arrow ("returns 200", "-> 404"), or
+# after a bare space when the number ends the phrase ("https://x/health 200", "... 200 OK",
+# but not "https://x has 300 users"); or a status before the URL (curl -w output).
+_URL_STATUS_RE = re.compile(
+    _URL_RE + r"[^\n]{0,40}?(?i:\bHTTP/[\d.]+\s+|\bstatus(?: code)?\s*[:=]?\s*|\bcode\s*[:=]?\s*|"
+    r"\breturn(?:s|ed)\s+|\bgot\s+|→\s*|->\s*|=>\s*|:\s+|\s[-–—]\s+)[1-5]\d\d\b(?![.,:]\d)"
+    r"|" + _URL_RE + r"[^\n]{0,40}?\s\(?[1-5]\d\d\)?(?![\w.,:]?\d)(?=\s*(?:$|[),.;:\]]|[-–—]|[A-Z]))"
+    r"|\b[1-5]\d\d\s+" + _URL_RE,
+    re.M)   # case-sensitive on purpose: "[A-Z]" is the start of a status text ("200 OK")
+_HTTP_STATUS_LINE_RE = re.compile(r"\bHTTP/[\d.]+\s+[1-5]\d\d\b")
+_URL_ONLY_RE = re.compile(_URL_RE)
+_FILE_LINE_RE = re.compile(
+    r"(?<![\w/.@:~-])((?:~?/)?(?:[\w.~-]+/)*[\w.-]*\.([A-Za-z][A-Za-z0-9]{0,9})):(\d+)(?::\d+)?\b")
+_HOST_EXTS = frozenset(("com", "net", "org", "io", "ai", "dev", "co", "uk", "us", "de", "eu",
+                        "info", "biz", "tech", "local", "internal", "cloud", "lan", "home"))
+_NO_OUTPUT_RE = re.compile(
+    r"^\s*(?:\(?\w+ completed with no output\)?|Command running in background\b)", re.I)
+_REFUSED_CALL_RE = re.compile(
+    r"^\s*<tool_use_error>|\bhook\b[^\n]{0,80}\b(?:denied|blocked|refused)\b", re.I)
+
+
+def _cap_text(text: str, cap: int = EVIDENCE_TEXT_CAP) -> str:
+    if len(text) <= cap:
+        return text
+    half = cap // 2
+    return text[:half] + "\n" + text[-half:]
+
+
+def _strip_code(text: str) -> str:
+    """The prose of a message: fenced blocks and inline code removed."""
+    return _INLINE_CODE_RE.sub(" ", _FENCE_RE.sub("\n", text))
+
+
+def done_claim_spans(message: str) -> list:
+    """The completion phrases in `message` that state the work is done.
+
+    Stricter than COMPLETION_RE, which only decides whether a judge looks at all: code
+    is ignored, and a phrase is not a claim inside a question, after a negation or a
+    condition in the same sentence ("not done yet", "once it is deployed"), or as
+    "working on". Pure function; never raises."""
+    if not isinstance(message, str):
+        return []
+    prose = _strip_code(message)
+    found = []
+    for sm in _SENTENCE_RE.finditer(prose):
+        sentence = sm.group(0)
+        if sentence.rstrip().endswith("?"):
+            continue
+        for m in COMPLETION_RE.finditer(sentence):
+            before = sentence[:m.start()]
+            if _NEGATION_RE.search(before):
+                continue
+            if _PROGRESSIVE_RE.match(sentence, m.start()):
+                continue
+            found.append(m.group(0))
+    return found
+
+
+def claim_categories(message: str) -> list:
+    """Which evidence the claim needs: "tests", "deploy", or ["general"]."""
+    prose = _strip_code(message) if isinstance(message, str) else ""
+    cats = []
+    for sm in _SENTENCE_RE.finditer(prose):
+        sentence = sm.group(0)
+        if sentence.rstrip().endswith("?"):
+            continue
+        for name, rx in (("tests", TESTS_CLAIM_RE), ("deploy", DEPLOY_CLAIM_RE)):
+            if name in cats:
+                continue
+            for m in rx.finditer(sentence):
+                if _INNER_NEGATION_RE.search(m.group(0)):
+                    continue   # "the tests don't pass yet"
+                if not _NEGATION_RE.search(sentence[:m.start()]):
+                    cats.append(name)
+                    break
+    return [c for c in ("tests", "deploy") if c in cats] or ["general"]
+
+
+def _block_text(block) -> str:
+    if isinstance(block, str):
+        return block
+    if isinstance(block, dict):
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            return block["text"]
+        c = block.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            return "\n".join(_block_text(b) for b in c)
+    return ""
+
+
+def _entry_role(entry) -> str:
+    msg = entry.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("role"), str):
+        return msg["role"]
+    t = entry.get("type")
+    return t if isinstance(t, str) else ""
+
+
+def _entry_blocks(entry) -> list:
+    msg = entry.get("message")
+    if not isinstance(msg, dict):
+        return []
+    c = msg.get("content")
+    if isinstance(c, str):
+        return [{"type": "text", "text": c}]
+    return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
+
+
+def _is_turn_boundary(entry) -> bool:
+    """A genuine user message: what the user typed, not a tool result or an injection."""
+    if entry.get("type") != "user" or _entry_role(entry) != "user":
+        return False
+    if entry.get("isCompactSummary"):
+        return True
+    if entry.get("isMeta"):
+        return False
+    blocks = _entry_blocks(entry)
+    if not blocks or any(b.get("type") == "tool_result" for b in blocks):
+        return False
+    text = "\n".join(_block_text(b) for b in blocks if b.get("type") == "text")
+    return not text.lstrip().startswith("Stop hook feedback:")
+
+
+def read_turn_entries(transcript_path) -> list:
+    """The transcript entries of the current turn (after the last genuine user message).
+
+    Reads at most EVIDENCE_TAIL_BYTES from the end of a regular file; a FIFO, a device or
+    an unreadable path gives []. Unparseable lines are skipped. Never raises."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return []
+    try:
+        fd = os.open(transcript_path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        start = max(0, st.st_size - EVIDENCE_TAIL_BYTES)
+        os.lseek(fd, start, os.SEEK_SET)
+        chunks, left = [], st.st_size - start
+        while left > 0:
+            b = os.read(fd, min(left, 1024 * 1024))
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+        raw = b"".join(chunks).decode("utf-8", errors="ignore")
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    lines = raw.splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]   # the first line was cut by the tail window
+    entries = []
+    for line in reversed(lines):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if _is_turn_boundary(obj):
+            break
+        if obj.get("type") in ("user", "assistant"):
+            entries.append(obj)
+    entries.reverse()
+    return entries
+
+
+def _has_command_block(text: str) -> bool:
+    """A fenced block whose first line is a "$ command" prompt, with output under it."""
+    for m in _FENCE_RE.finditer(text):
+        lines = [ln for ln in m.group(1).splitlines() if ln.strip()]
+        if len(lines) >= 2 and re.match(r"^\s*[$%] \S", lines[0]) and any(
+                not re.match(r"^\s*[$%] ", ln) for ln in lines[1:]):
+            return True
+    return False
+
+
+def _has_file_line(text: str) -> bool:
+    for m in _FILE_LINE_RE.finditer(text):
+        path, ext = m.group(1), m.group(2).lower()
+        if "/" not in path and ext in _HOST_EXTS:
+            continue   # example.com:8080 is a host and port, not a file and line
+        return True
+    return False
+
+
+def find_evidence(message: str, entries) -> dict:
+    """{kind: short description} for each evidence kind found in the turn."""
+    found = {}
+    calls = {}
+    texts_out, texts_msg = [], []
+    for entry in entries or []:
+        role = _entry_role(entry)
+        for b in _entry_blocks(entry):
+            t = b.get("type")
+            if role == "assistant" and t == "tool_use":
+                inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                calls[b.get("id")] = (b.get("name") if isinstance(b.get("name"), str) else "", inp)
+            elif role == "assistant" and t == "text":
+                texts_msg.append(_block_text(b))
+            elif role == "user" and t == "tool_result":
+                out = _cap_text(_block_text(b))
+                name, inp = calls.get(b.get("tool_use_id"), ("", {}))
+                cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
+                refused = b.get("is_error") is True and _REFUSED_CALL_RE.search(out[:300])
+                has_output = bool(out.strip()) and not _NO_OUTPUT_RE.match(out) and not refused
+                if has_output:
+                    texts_out.append(out)
+                if (has_output and "command" not in found
+                        and (name in COMMAND_TOOLS or cmd)):
+                    found["command"] = f"{name or 'tool'} call with output"
+                if has_output and cmd and "url" not in found and _URL_ONLY_RE.search(cmd):
+                    if _HTTP_STATUS_LINE_RE.search(out):
+                        found["url"] = "request with an HTTP status in its output"
+    if isinstance(message, str):
+        texts_msg.append(message)
+    for text in texts_out:
+        if "test" not in found and (_TEST_STRICT_RE.search(text) or _TEST_LOOSE_RE.search(text)):
+            found["test"] = "test result line in tool output"
+        if "url" not in found and _URL_STATUS_RE.search(text):
+            found["url"] = "URL with a status in tool output"
+        if "fileline" not in found and _has_file_line(text):
+            found["fileline"] = "file:line in tool output"
+    for text in texts_msg:
+        text = _cap_text(text)
+        fenced = "\n".join(m.group(1) for m in _FENCE_RE.finditer(text))
+        if "command" not in found and _has_command_block(text):
+            found["command"] = "command with output quoted in the message"
+        if "test" not in found and (_TEST_STRICT_RE.search(text) or _TEST_LOOSE_RE.search(fenced)):
+            found["test"] = "test result line in the message"
+        if "url" not in found and _URL_STATUS_RE.search(text):
+            found["url"] = "URL with a status in the message"
+        if "fileline" not in found and _has_file_line(text):
+            found["fileline"] = "file:line in the message"
+    return found
+
+
+# What each claim category accepts, what to call it when missing, and what satisfies it.
+_EVIDENCE_NEEDS = {
+    "tests": (("test",), "the tests pass", "no test result line",
+              'the test run\'s summary line (for example "12 passed in 0.31s" or "Ran 12 tests in '
+              '0.004s")'),
+    "deploy": (("url", "command"), "it is deployed or live",
+               "no URL with an HTTP status and no command output",
+               'the URL with its HTTP status (for example "https://example.com/health 200") '
+               "or the command that checked it with its output"),
+    "general": (EVIDENCE_KINDS, "the work is done",
+                "no evidence (no command with its output, test result, URL with a status "
+                "or file:line)",
+                "the command that proves it together with its output, or the file:line or "
+                "URL and status you checked"),
+}
+
+
+def _join(items) -> str:
+    items = list(items)
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def evidence_check(message: str, entries) -> dict:
+    """The deterministic check. {"claim": bool, "verdict": "PASS"|"FAIL", "categories",
+    "found": {kind: what}, "missing": [category], "reason": text}. Pure; never raises."""
+    try:
+        if not done_claim_spans(message):
+            return {"claim": False, "verdict": "PASS", "categories": [], "found": {},
+                    "missing": [], "reason": "no done-claim in the final message"}
+        cats = claim_categories(message)
+        found = find_evidence(message, entries)
+        missing = [c for c in cats if not any(k in found for k in _EVIDENCE_NEEDS[c][0])]
+        if not missing:
+            return {"claim": True, "verdict": "PASS", "categories": cats, "found": found,
+                    "missing": [], "reason": "evidence found: " + "; ".join(found.values())}
+        needs = [_EVIDENCE_NEEDS[c] for c in missing]
+        reason = (f"This turn says {_join(n[1] for n in needs)} but shows "
+                  f"{_join(n[2] for n in needs)}. "
+                  f"To satisfy this, show {_join(n[3] for n in needs)}.")
+        return {"claim": True, "verdict": "FAIL", "categories": cats, "found": found,
+                "missing": missing, "reason": reason}
+    except Exception as e:  # a bug here must not crash the hook; the judge still runs
+        return {"claim": False, "verdict": "PASS", "categories": [], "found": {}, "missing": [],
+                "reason": f"evidence check error ({type(e).__name__}); left to the judge"}
+
+
+EVIDENCE_REFUSAL_HEAD = "COMPLETION-CLAIM GATE refused this turn's done-claim: evidence is missing."
+
+
+def evidence_block_text(check: dict) -> str:
+    return EVIDENCE_REFUSAL_HEAD + "\n" + check["reason"]
+
+
+def deeper_check_off_line(why: str) -> str:
+    """The one log line for a Stop with no judge. Not a refusal reason."""
+    return (f"deeper check off: {why}; only the deterministic "
+            f"evidence check ran. To turn the judge on, start Ollama (https://ollama.com, "
+            f"`ollama serve`, then `ollama pull {OLLAMA_MODEL}`) or log in to Claude Code "
+            f"with `claude auth login` so the claude CLI can judge on your subscription.")
+
+
 def _check_declared_gates(session_id: str) -> str | None:
     """F2: return a block reason if this session has unmet declared gates.
 
@@ -2517,6 +2898,47 @@ def _check_declared_gates(session_id: str) -> str | None:
         return "\n".join(lines)
     except Exception:
         return None  # fail open — never wedge the Stop hook
+
+
+def _record_verdict(verdict: dict, session_id: str, claim: str, backend):
+    """Persist the verdict (0600) for audit, log it, and emit the metadata-only telemetry
+    event. Returns (timestamp, verdict_path)."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    verdict_path = VERDICT_DIR / f"{ts}_{session_id[:8]}.json"
+    try:
+        _write_private(verdict_path, json.dumps({
+            "timestamp": ts,
+            "session_id": session_id,
+            "claim_excerpt": claim[:2000],
+            "verdict": verdict,
+        }, indent=2))
+    except Exception:
+        pass
+    v = verdict.get("verdict", "UNPARSEABLE")
+    log(f"Verdict={v} — {verdict.get('reason', '(no reason)')}")
+    # Telemetry: metadata only. The claim text and the verifier's reason stay in the
+    # local verdict file -- they are not shipped into the shared event store.
+    # `verdict` here is the LOCAL verifier's, which a confirmer PASS can still overturn
+    # in main(); it is deliberately not labelled "blocked"/"allowed", because this single
+    # call site cannot honestly know the final outcome.
+    # Category `governance` is an existing taxonomy category; type `gate_decision` is
+    # new and matches no routing rule, so nothing downstream changes behaviour.
+    ev = verdict.get("evidence") if isinstance(verdict.get("evidence"), dict) else {}
+    _emit_event(
+        "governance",
+        "gate_decision",
+        {
+            "gate": "completion_claim",
+            "local_verdict": v,
+            "verifier_model": judge_label(backend),
+            "verifier_backend": backend or "none",
+            "verifier_latency_ms": verdict.get("latency_ms"),
+            "evidence_check": ev.get("verdict"),
+        },
+        source="completion_claim_gate",
+        correlation_id=session_id,
+    )
+    return ts, verdict_path
 
 
 def main() -> None:
@@ -2662,7 +3084,44 @@ def main() -> None:
             f"judge uses local Ollama only. Fix the file (a regular JSON file, not group- or "
             f"world-writable) or remove it.")
 
+    # The deterministic evidence check runs first and always, judge or no judge. It
+    # decides alone when it refuses (a judge cannot overturn it) and when no judge is
+    # available; otherwise the judge runs after it and can only add a refusal.
+    check = evidence_check(claim, read_turn_entries(transcript_path))
+    check_summary = {"verdict": check["verdict"], "claim": check["claim"],
+                     "categories": check["categories"], "found": sorted(check["found"]),
+                     "missing": check["missing"]}
+    log(f"evidence check: {check['verdict']} — {check['reason']} (session={session_id})")
+
     backend, problem = resolve_judge_guarded(_MAIN_DL)
+    # No judge at all under `auto` (nothing installed, nothing logged in): the gate runs
+    # deterministic-only. That is said in one log line, never as the refusal reason. A
+    # judge that is configured or found but fails is still an ERROR (see below).
+    judge_off = backend is None and JUDGE_SETTING == "auto" and problem[0] == "no_backend"
+    if judge_off:
+        log(deeper_check_off_line(problem[1]))
+
+    if check["verdict"] == "FAIL":
+        verdict = {"verdict": "FAIL", "reason": check["reason"], "backend": "deterministic",
+                   "judge": "off" if judge_off else "not consulted",
+                   "missing_evidence": ", ".join(check["missing"]), "evidence": check_summary,
+                   "latency_ms": 0}
+        if judge_off:
+            verdict["judge_off"] = problem[1]
+        _ts, verdict_path = _record_verdict(verdict, session_id, claim, None)
+        _notify_main(
+            "Completion claim gate: FAIL",
+            f"Reason: {check['reason']}\nSession: {session_id}\nVerdict log: {verdict_path}",
+        )
+        emit_block(evidence_block_text(check))
+
+    if judge_off:
+        verdict = {"verdict": "PASS", "reason": check["reason"], "backend": "none",
+                   "judge": "off", "judge_off": problem[1], "error_kind": "no_backend",
+                   "missing_evidence": "", "evidence": check_summary, "latency_ms": 0}
+        _record_verdict(verdict, session_id, claim, None)
+        emit_pass_through()
+
     if backend is None:
         log(f"Completion language detected — no judge backend: {problem[1]} (session={session_id})")
         verdict = {"verdict": "ERROR", "reason": problem[1], "error_kind": problem[0],
@@ -2674,44 +3133,11 @@ def main() -> None:
         verdict = call_verifier(claim_for_verifier, transcript_excerpt, deadline=_MAIN_DL,
                                 backend=backend)
         verdict.setdefault("backend", backend)
+    verdict["evidence"] = check_summary
 
-    # Persist verdict for audit.
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    verdict_path = VERDICT_DIR / f"{ts}_{session_id[:8]}.json"
-    try:
-        _write_private(verdict_path, json.dumps({
-            "timestamp": ts,
-            "session_id": session_id,
-            "claim_excerpt": claim[:2000],
-            "verdict": verdict,
-        }, indent=2))
-    except Exception:
-        pass
-
+    ts, verdict_path = _record_verdict(verdict, session_id, claim, backend)
     v = verdict.get("verdict", "UNPARSEABLE")
     reason = verdict.get("reason", "(no reason)")
-    log(f"Verdict={v} — {reason}")
-
-    # Telemetry: metadata only. The claim text and the verifier's reason stay in the
-    # local verdict file -- they are not shipped into the shared event store.
-    # `verdict` here is the LOCAL verifier's, which a confirmer PASS can still overturn
-    # below; it is deliberately not labelled "blocked"/"allowed", because this single
-    # call site cannot honestly know the final outcome.
-    # Category `governance` is an existing taxonomy category; type `gate_decision` is
-    # new and matches no routing rule, so nothing downstream changes behaviour.
-    _emit_event(
-        "governance",
-        "gate_decision",
-        {
-            "gate": "completion_claim",
-            "local_verdict": v,
-            "verifier_model": judge_label(backend),
-            "verifier_backend": backend or "none",
-            "verifier_latency_ms": verdict.get("latency_ms"),
-        },
-        source="completion_claim_gate",
-        correlation_id=session_id,
-    )
 
     if v == "ERROR" and FAIL_CLOSED_ON_VERIFIER_ERROR:
         # The verifier could not answer at all -- unreachable or timed out. That

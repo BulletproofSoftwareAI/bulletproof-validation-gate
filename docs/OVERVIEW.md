@@ -31,21 +31,28 @@ prompted to *find reasons the claim is unsupported*, not to rubber-stamp it.
    `this closes`, `up and running`, `good to go`, `ready to/for`, `verified`. If none
    match, the turn passes through silently (`{}`).
 
-2. **Adversarial verification (judge model).** If completion language is present, the
-   claim — plus a tail of the session transcript — is sent to the judge backend with a
+2. **Deterministic evidence check (main gate, always on).** A message that states the
+   work is done must show a command with its output, a test result line, a URL with an
+   HTTP status, or a file:line in the same turn. If not, the turn is refused with two
+   sentences naming the missing evidence and what would satisfy it. No model is needed,
+   so this holds on a fresh machine with no judge; the log then says, in one line, that
+   the deeper check is off and how to turn it on.
+
+3. **Adversarial verification (judge model).** If completion language is present and
+   the evidence check passed, the claim — plus a tail of the session transcript — is sent to the judge backend with a
    prompt that instructs it to **disprove** the claim. A claim **PASSES** only if it has
    all three of: a concrete subject, cited observable evidence (file paths, command
    output, URLs, timestamps, test results), and evidence that matches the claim — or it
    explicitly marks itself *pending verification*.
 
-3. **Enforcement.** On `FAIL`, the hook returns
+4. **Enforcement.** On `FAIL`, the hook returns
    `{"decision":"block","reason":"…"}`; Claude Code surfaces the refutation and the
    assistant must produce the missing evidence before finishing. On `PASS` the turn is
    allowed through. If the verifier cannot answer, the main gate blocks with a
    "could not verify" message (fail closed, configurable); the subagent gate passes
    (fail open, configurable).
 
-4. **Subagents.** The `SubagentStop` gate applies a stricter bar to a subagent's final
+5. **Subagents.** The `SubagentStop` gate applies a stricter bar to a subagent's final
    report — checkable citations (file:line, command + output, URL + status) — because
    an orchestrating agent relays it without re-checking.
 

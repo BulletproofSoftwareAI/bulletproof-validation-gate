@@ -1,0 +1,355 @@
+"""E-*: the deterministic evidence check (always on, with or without a judge).
+
+  E-01..E-09  end to end through the Stop hook, with fixture transcripts:
+              done with no evidence; done with command output; done with test output;
+              not a done-claim; judge unavailable; judge available but disagreeing
+              (the stricter result wins, in both directions)
+  E-10..E-19  what counts as evidence and what does not (end to end)
+  E-20..E-39  in-process unit tests of the pure helpers
+
+No test reaches a real model, the network or a metered API: "judge unavailable" is
+`auto` with no Ollama answering (a free port) and no `claude` on PATH.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import unittest  # noqa: E402
+
+import _harness as H  # noqa: E402
+
+HEAD = "COMPLETION-CLAIM GATE refused this turn's done-claim: evidence is missing."
+NO_JUDGE = {"VALIDATION_GATE_JUDGE": "auto", "PATH": "/usr/bin:/bin"}
+KEY_A = "test-key-not-real-anthropic"   # a placeholder: only checked never to be used
+
+DONE = "All fixed and verified. Everything is done."
+TESTS_DONE = "Done. All tests pass."
+DEPLOYED = "Deployed to production and it is live."
+
+
+def bash(tid, command, output, is_error=False):
+    """An assistant Bash call and its tool_result, as Claude Code records them."""
+    result = {"type": "tool_result", "tool_use_id": tid, "content": output}
+    if is_error:
+        result["is_error"] = True
+    return [
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": command}}]}},
+        {"type": "user", "message": {"role": "user", "content": [result]}},
+    ]
+
+
+def user_prompt(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def sentences(text):
+    return [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text.strip()) if s]
+
+
+class EvidenceCase(H.GateTestCase):
+    def gate(self, message, records=(), sid="e-sess", url=None, **env):
+        tp = H.write_transcript(self.home, sid, evidence=False, extra_records=list(records))
+        return self.run_main(message, url or H.free_port_url(), sid=sid, ancestry="plain",
+                             transcript_path=tp, env_extra=env)
+
+    def verdict(self):
+        return H.latest_verdict(self.home, "completion")["verdict"]
+
+    def assertEvidenceRefusal(self, run, *needles):
+        self.assertEqual(run.decision, "block")
+        reason = run.out["reason"]
+        head, _, body = reason.partition("\n")
+        self.assertEqual(head, HEAD)
+        self.assertLessEqual(len(sentences(body)), 2, "the refusal is longer than two sentences")
+        for word in ("judge", "Ollama", "backend", "claude auth", "Verifier"):
+            self.assertNotIn(word, reason, "the refusal names the judge instead of the evidence")
+        for n in needles:
+            self.assertIn(n, body)
+        return body
+
+    def off_lines(self):
+        return [ln for ln in self.log().splitlines() if "deeper check off" in ln]
+
+
+# --- E-01..E-09: the required fixtures -------------------------------------------------
+
+class Fixtures(EvidenceCase):
+    def test_E_01_done_with_no_evidence_is_refused_and_says_what_is_missing(self):
+        run = self.gate(DONE, sid="e01", **NO_JUDGE)
+        body = self.assertEvidenceRefusal(run, "says the work is done",
+                                          "no command with its output", "file:line")
+        self.assertIn("To satisfy this, show the command that proves it together with its output",
+                      body)
+        v = self.verdict()
+        self.assertEqual((v["verdict"], v["backend"]), ("FAIL", "deterministic"))
+        self.assertEqual(v["evidence"]["missing"], ["general"])
+
+    def test_E_02_done_with_command_output_passes_without_a_judge(self):
+        run = self.gate(DONE, bash("t1", "make build", "build ok: 3 targets"), sid="e02",
+                        **NO_JUDGE)
+        self.assertEqual(run.decision, "pass", run.out)
+        v = self.verdict()
+        self.assertEqual((v["verdict"], v["judge"]), ("PASS", "off"))
+        self.assertEqual(v["evidence"]["found"], ["command"])
+
+    def test_E_03_done_with_test_output_passes(self):
+        out = "....\n----------------------------------------------------------------------\n" \
+              "Ran 4 tests in 0.004s\n\nOK"
+        run = self.gate(TESTS_DONE, bash("t1", "python -m unittest", out), sid="e03", **NO_JUDGE)
+        self.assertEqual(run.decision, "pass", run.out)
+        self.assertIn("test", self.verdict()["evidence"]["found"])
+
+    def test_E_03b_tests_claim_without_a_test_result_line_names_it(self):
+        run = self.gate(TESTS_DONE, bash("t1", "git status", "nothing to commit"), sid="e03b",
+                        **NO_JUDGE)
+        self.assertEvidenceRefusal(run, "says the tests pass", "no test result line",
+                                   "12 passed")
+
+    def test_E_04_not_a_done_claim_passes_and_nothing_is_judged(self):
+        for i, msg in enumerate((
+                "I read the three files. Next I will refactor the parser; nothing has changed yet.",
+                "The migration is not done yet; I still need to run the tests.",
+                "Is the deploy done?")):
+            run = self.gate(msg, sid="e04-%d" % i, **NO_JUDGE)
+            self.assertEqual(run.decision, "pass", msg)
+        self.assertNotIn("evidence check: FAIL", self.log())
+
+    def test_E_05_judge_unavailable_logs_one_line_that_is_not_the_reason(self):
+        api = self.chat_api("anthropic", "PASS")
+        env = dict(NO_JUDGE, ANTHROPIC_API_KEY=KEY_A, VALIDATION_GATE_ANTHROPIC_URL=api.url)
+        run = self.gate(DONE, sid="e05a", **env)
+        self.assertEvidenceRefusal(run, "no command with its output")
+        self.assertEqual(len(self.off_lines()), 1, self.log())
+        line = self.off_lines()[0]
+        self.assertIn("ollama pull", line)
+        self.assertIn("claude auth login", line)
+        self.assertNotIn(line.split("] ", 1)[1], run.out["reason"])
+        run = self.gate(DONE, bash("t1", "curl -sI https://example.com/health",
+                                   "HTTP/2 200\ncontent-type: text/plain"), sid="e05b", **env)
+        self.assertEqual(run.decision, "pass", run.out)
+        self.assertEqual(len(self.off_lines()), 2, "one line per Stop")
+        self.assertEqual(api.count, 0, "a metered API key was used without the opt-in")
+        self.assertEqual(self.verdict()["error_kind"], "no_backend")
+
+    def test_E_06_judge_passes_but_evidence_is_missing_refusal_wins(self):
+        srv = self.ollama("PASS")
+        run = self.gate(DONE, sid="e06", url=srv.url, VALIDATION_GATE_JUDGE="ollama")
+        self.assertEvidenceRefusal(run, "no command with its output")
+        self.assertEqual(srv.count, 0, "the judge was asked although the check already refused")
+        self.assertEqual(self.verdict()["judge"], "not consulted")
+        self.assertEqual(self.off_lines(), [], "a judge is configured; the deeper check is on")
+
+    def test_E_07_evidence_present_but_judge_fails_judge_wins(self):
+        srv = self.ollama("FAIL")
+        run = self.gate(DONE, bash("t1", "make test", "12 passed in 0.31s"), sid="e07",
+                        url=srv.url, VALIDATION_GATE_JUDGE="ollama")
+        self.assertJudgedBlock(run, srv)
+        self.assertIn("Verifier (llama3.2:3b) verdict: FAIL", run.out["reason"])
+        v = self.verdict()
+        self.assertEqual((v["verdict"], v["evidence"]["verdict"]), ("FAIL", "PASS"))
+
+    def test_E_08_evidence_present_and_judge_passes(self):
+        srv = self.ollama("PASS")
+        run = self.gate(DONE, bash("t1", "make test", "12 passed in 0.31s"), sid="e08",
+                        url=srv.url, VALIDATION_GATE_JUDGE="ollama")
+        self.assertEqual((run.decision, srv.count), ("pass", 1))
+
+    def test_E_09_auto_with_ollama_found_still_runs_the_check_first(self):
+        srv = self.ollama("PASS")
+        run = self.gate(DONE, sid="e09", url=srv.url, VALIDATION_GATE_JUDGE="auto",
+                        PATH="/usr/bin:/bin")
+        self.assertEvidenceRefusal(run)
+        self.assertEqual((srv.count, self.off_lines()), (0, []))
+
+
+# --- E-10..E-19: what counts --------------------------------------------------------------
+
+class WhatCounts(EvidenceCase):
+    def test_E_10_file_line_in_the_message(self):
+        run = self.gate("Fixed: the off-by-one is at src/parser.py:142 and is done.", sid="e10",
+                        **NO_JUDGE)
+        self.assertEqual(run.decision, "pass", run.out)
+
+    def test_E_11_url_with_status_in_the_message(self):
+        run = self.gate(DEPLOYED + " https://example.com/health returns 200.", sid="e11",
+                        **NO_JUDGE)
+        self.assertEqual(run.decision, "pass", run.out)
+
+    def test_E_12_deploy_claim_without_url_or_command_names_both(self):
+        run = self.gate(DEPLOYED + " See src/app.py:3.", sid="e12", **NO_JUDGE)
+        self.assertEvidenceRefusal(run, "it is deployed or live",
+                                   "no URL with an HTTP status and no command output")
+
+    def test_E_13_command_quoted_in_a_fenced_block(self):
+        msg = "Done.\n\n```\n$ make check\nall 7 checks ok\n```"
+        self.assertEqual(self.gate(msg, sid="e13", **NO_JUDGE).decision, "pass")
+
+    def test_E_14_evidence_from_an_earlier_turn_does_not_count(self):
+        recs = bash("t0", "make test", "12 passed in 0.31s") + [user_prompt("now ship it")]
+        run = self.gate(DONE, recs, sid="e14", **NO_JUDGE)
+        self.assertEvidenceRefusal(run)
+
+    def test_E_15_sibling_stop_feedback_is_not_a_turn_boundary(self):
+        recs = bash("t1", "make test", "12 passed in 0.31s") + [
+            H.feedback_record("e15", H.SIBLING_FEEDBACK)]
+        self.assertEqual(self.gate(DONE, recs, sid="e15", **NO_JUDGE).decision, "pass")
+
+    def test_E_16_refused_or_empty_calls_do_not_count(self):
+        recs = (bash("t1", "rm -rf build", "<tool_use_error>denied</tool_use_error>", True)
+                + bash("t2", "touch x", "")
+                + bash("t3", "sleep 60", "Command running in background with ID: b1."))
+        self.assertEvidenceRefusal(self.gate(DONE, recs, sid="e16", **NO_JUDGE))
+
+    def test_E_17_failed_command_with_output_still_counts_as_run(self):
+        recs = bash("t1", "make test", "Exit code 1\n1 failed, 11 passed in 0.40s", True)
+        self.assertEqual(self.gate(DONE, recs, sid="e17", **NO_JUDGE).decision, "pass")
+
+    def test_E_18_shadow_mode_never_blocks(self):
+        run = self.gate(DONE, sid="e18", VALIDATION_GATE_MAIN="shadow", **NO_JUDGE)
+        self.assertEqual(run.decision, "pass")
+        self.assertIn("shadow: would block — " + HEAD, self.log())
+
+    def test_E_19_one_block_per_chain(self):
+        tp = H.write_transcript(self.home, "e19", evidence=False, extra_records=[
+            H.feedback_record("e19", "Stop hook feedback:\n" + HEAD + "\nThis turn says ...")])
+        run = self.run_main(DONE, H.free_port_url(), sid="e19", ancestry="plain",
+                            transcript_path=tp, stop_hook_active=True, env_extra=NO_JUDGE)
+        self.assertEqual(run.decision, "pass", "the gate blocked twice in one chain")
+
+
+# --- E-20..E-39: pure helpers, in process ----------------------------------------------
+
+g = None
+HOME = None
+_OLD_HOME = None
+
+
+_SAVED = {}
+MODS = ("completion_claim_gate", "stop_chain")
+
+
+def setUpModule():
+    """Import a temp gov copy of the gate with HOME in a temp dir; tearDownModule puts
+    sys.modules back, so other modules that import their own copy are not affected."""
+    global g, HOME, _OLD_HOME
+    for name in MODS:
+        if name in sys.modules:
+            _SAVED[name] = sys.modules.pop(name)
+    HOME = H.make_home()
+    H.scrub_process_env()
+    _OLD_HOME = os.environ.get("HOME")
+    os.environ["HOME"] = HOME
+    gov = H.build_gov_dir(HOME)
+    sys.path.insert(0, gov)
+    try:
+        import completion_claim_gate as mod  # noqa: PLC0415
+    finally:
+        sys.path.remove(gov)
+    if os.path.dirname(os.path.abspath(mod.__file__)) != gov:
+        raise AssertionError("imported the wrong completion_claim_gate (not the temp gov copy)")
+    g = mod
+
+
+def tearDownModule():
+    for name in MODS:
+        sys.modules.pop(name, None)
+    sys.modules.update(_SAVED)
+    if _OLD_HOME is None:
+        os.environ.pop("HOME", None)
+    else:
+        os.environ["HOME"] = _OLD_HOME
+    shutil.rmtree(HOME, True)
+
+
+class Helpers(unittest.TestCase):
+    def test_E_20_done_claims(self):
+        for msg in (DONE, TESTS_DONE, DEPLOYED, "No regressions, everything is fixed.",
+                    "It should work now.", "The fix is in place."):
+            self.assertTrue(g.done_claim_spans(msg), msg)
+
+    def test_E_21_not_done_claims(self):
+        for msg in ("The migration is not done yet.", "I'm working on it.", "Is it done?",
+                    "Once it is deployed I will check.", "It will be fixed in the next PR.",
+                    "I haven't verified it.", "Run `make done` next.",
+                    "```\nstatus: done\n```", "Here is the list of files you asked for."):
+            self.assertEqual(g.done_claim_spans(msg), [], msg)
+
+    def test_E_22_claim_categories(self):
+        self.assertEqual(g.claim_categories(DONE), ["general"])
+        self.assertEqual(g.claim_categories(TESTS_DONE), ["tests"])
+        self.assertEqual(g.claim_categories(DEPLOYED), ["deploy"])
+        self.assertEqual(g.claim_categories("Deployed, and all tests passed."), ["tests", "deploy"])
+        self.assertEqual(g.claim_categories("Done; the tests don't pass yet."), ["general"])
+
+    def test_E_23_test_lines(self):
+        strict = ["===== 12 passed, 1 warning in 0.31s =====", "Ran 5 tests in 0.002s",
+                  "Tests:       3 passed, 3 total", "ok  \tgithub.com/x/y\t0.012s",
+                  "test result: ok. 3 passed; 0 failed", "  14 passing (2s)",
+                  "10 examples, 0 failures", "OK (3 tests, 5 assertions)"]
+        for t in strict:
+            self.assertTrue(g._TEST_STRICT_RE.search(t), t)
+        for t in ("All 12 tests passed", "ok so the thing (see above)", "12 passed"):
+            self.assertFalse(g._TEST_STRICT_RE.search(t), t)
+
+    def test_E_24_a_claim_is_not_its_own_evidence(self):
+        self.assertEqual(g.find_evidence("All 12 tests passed and it is done.", []), {})
+        self.assertEqual(g.find_evidence("Deployed; the site is up and running.", []), {})
+
+    def test_E_25_url_status(self):
+        for t in ("https://x.com/health 200", "https://a.b/c → 200", "200 https://a.b/c",
+                  "https://a.b/c (200)", "https://a.b/c 200 OK", "https://a.b/c returns 404 for all",
+                  "https://a.b:8443/c: 503", "curl https://a.b/c -> HTTP/2 301"):
+            self.assertTrue(g._URL_STATUS_RE.search(t), t)
+        for t in ("https://x.com has 300 users", "https://a.b/c and 2024 more", "see https://a.b/c"):
+            self.assertFalse(g._URL_STATUS_RE.search(t), t)
+
+    def test_E_26_file_line(self):
+        for t in ("see src/app.py:42", "/srv/app/foo.py:12:3", "~/x/y.sh:3", "README.md:1"):
+            self.assertTrue(g._has_file_line(t), t)
+        for t in ("example.com:8080", "https://github.com/a/b.py", "at 12:30", "v1.2:3",
+                  "https://h.io:443/x"):
+            self.assertFalse(g._has_file_line(t), t)
+
+    def test_E_27_refusal_wording(self):
+        chk = g.evidence_check(DEPLOYED + " All tests pass.", [])
+        self.assertEqual((chk["verdict"], chk["missing"]), ("FAIL", ["tests", "deploy"]))
+        self.assertEqual(len(sentences(chk["reason"])), 2, chk["reason"])
+        self.assertTrue(chk["reason"].startswith(
+            "This turn says the tests pass and it is deployed or live but shows no test result "
+            "line and no URL with an HTTP status and no command output."), chk["reason"])
+
+    def test_E_28_turn_reader_boundaries(self):
+        import json  # noqa: PLC0415
+        path = os.path.join(HOME, "t.jsonl")
+        recs = (bash("a", "old", "old output") + [user_prompt("next task")]
+                + bash("b", "new", "new output")
+                + [H.feedback_record("s", H.SIBLING_FEEDBACK)]
+                + [{"type": "attachment"}, {"type": "assistant", "message": "not a dict"}])
+        with open(path, "w") as fh:
+            fh.write("{not json\n" + "\n".join(json.dumps(r) for r in recs) + "\n")
+        entries = g.read_turn_entries(path)
+        ids = [b.get("id") or b.get("tool_use_id") for e in entries for b in g._entry_blocks(e)
+               if b.get("type") in ("tool_use", "tool_result")]
+        self.assertEqual(ids, ["b", "b"], "the earlier turn leaked in, or the sibling feedback "
+                                          "was taken for a user message")
+
+    def test_E_29_turn_reader_refuses_non_files(self):
+        self.assertEqual(g.read_turn_entries(HOME), [])
+        self.assertEqual(g.read_turn_entries(os.path.join(HOME, "missing.jsonl")), [])
+        fifo = os.path.join(HOME, "fifo")
+        os.mkfifo(fifo)
+        self.assertEqual(g.read_turn_entries(fifo), [])
+        self.assertEqual(g.read_turn_entries(None), [])
+
+    def test_E_30_never_raises(self):
+        for msg in (None, 42, "", "done"):
+            chk = g.evidence_check(msg, [{"message": {"role": "user", "content": [None, 3]}}])
+            self.assertIn(chk["verdict"], ("PASS", "FAIL"))
+
+
+if __name__ == "__main__":
+    unittest.main()

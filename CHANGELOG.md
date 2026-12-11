@@ -5,6 +5,43 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
+## Unreleased
+
+### Added
+- **Deterministic evidence check in the main gate, always on.** Before any judge, a final
+  message that states the work is done must come with observable evidence in the same
+  turn: a command run together with its output, a test result line, a URL with an HTTP
+  status, or a file:line. "The tests pass" needs a test result line; "deployed" or "live"
+  needs a URL with a status or a command with its output. Without it the turn is refused
+  with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence is missing.` and two
+  plain sentences naming what is missing and what would satisfy it. Negated, conditional
+  and question forms ("not done yet", "once it is deployed", "is it done?") are not
+  done-claims. The turn is everything after the last message the user typed (Stop-hook
+  feedback, tool results and other injected entries are not boundaries). No model, no
+  network, standard library only.
+- **Zero-sibling CI job** (`tests/zero_sibling.py`): the plugin alone on a clean Linux
+  runner, with no Ollama, no `claude` CLI, no other Bulletproof tool, no `_vendor/`
+  modules and no config, runs every registered hook through `sh -c` as Claude Code does
+  and must refuse an unevidenced done-claim by naming the missing evidence.
+
+### Changed
+- **No judge at all is deterministic-only, not an outage.** Under `auto`, when no Ollama
+  answers with the model and no `claude` CLI is logged in with a subscription (and no
+  metered API is opted in), the main gate no longer blocks every done-claim with "could
+  not verify ... Configure a judge backend". The evidence check decides, and each such
+  `Stop` logs one line, `deeper check off: <why each judge was skipped>; ... To turn the
+  judge on, start Ollama ... or ... claude auth login`. That line is never the refusal
+  reason. The verdict file records `"judge": "off"`. A pinned judge, or one that is found
+  but then fails, is still an outage and fails closed as before. The judge order is
+  unchanged: Ollama, then the `claude` CLI on a subscription, then (opt-in only) a metered
+  API, then deterministic-only.
+- **A judge adds to the evidence check and never replaces it.** The judge runs only after
+  the check passes, so the stricter result always wins: a judge PASS cannot let an
+  unevidenced claim through, and a judge FAIL still blocks a claim that has evidence.
+  When the check refuses, the judge is not asked (nothing is sent off the machine).
+- Verdict files and the telemetry event carry the check's result (`evidence`,
+  `evidence_check`). The subagent gate and the intent judge are unchanged.
+
 ## 0.4.0 — 2026-12-07
 
 ### Added
