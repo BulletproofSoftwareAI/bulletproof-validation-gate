@@ -59,8 +59,9 @@ the **Claude Code CLI** (`claude`) logged in with a Claude subscription, or, on 
 opt-in, the Anthropic Messages API or an OpenAI-compatible endpoint. All of them are
 installed and run by the operator **outside** this repository: they are network services
 or a separate CLI, not Python dependencies, and so do not appear in the SBOM as
-components. If no backend answers, the main gate fails **closed** and the subagent gate
-fails **open** by default; see [ADMINISTRATOR.md](ADMINISTRATOR.md#when-the-verifier-is-down).
+components. None is required: with no backend under `auto` the main gate runs its
+deterministic evidence check alone. If a configured backend does not answer, the main gate
+fails **closed** and the subagent gate fails **open** by default; see [ADMINISTRATOR.md](ADMINISTRATOR.md#when-the-verifier-is-down).
 
 ## Test / CI tooling
 

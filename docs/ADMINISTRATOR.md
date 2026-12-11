@@ -182,6 +182,7 @@ keys) instead of a judgement — the skip is never silent.
 | Gate | Default | Switch |
 |------|---------|--------|
 | Main (`Stop`) | **fail closed**: the claim is blocked with "could not verify … this is a verifier availability problem" | `COMPLETION_GATE_FAIL_CLOSED=0` lets it through (logged, notified if configured) |
+| Main (`Stop`), **no judge at all** under `auto` | **deterministic-only**: the evidence check decides (a done-claim with no command output, test result, URL with a status or file:line in the turn is refused, naming what is missing); one `deeper check off` log line per `Stop` says how to turn the judge on | Start Ollama, or `claude auth login`; pin `VALIDATION_GATE_JUDGE` to a backend to treat its absence as an outage instead |
 | Subagent (`SubagentStop`) | **fail open**: the report passes | `SUBAGENT_GATE_FAIL_CLOSED=1` blocks |
 
 "Down" means: connection refused, DNS failure, timeout (clamped to the hook budget), an

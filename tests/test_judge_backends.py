@@ -222,6 +222,17 @@ class AutoOrder(JudgeCase):
         env.setdefault("PATH", self.cli_path())
         return self.main(url, sid=sid, VALIDATION_GATE_JUDGE="auto", **env)
 
+    def assertJudgeOff(self, run, *notes):
+        """No usable judge under `auto`: deterministic-only. The harness transcript has a
+        command with its output, so the claim passes, and the verdict file says why each
+        judge was skipped."""
+        self.assertEqual(run.decision, "pass", run.out)
+        v = self.verdict()
+        self.assertEqual((v["verdict"], v["judge"], v["error_kind"]), ("PASS", "off", "no_backend"))
+        for note in notes:
+            self.assertIn(note, v["judge_off"])
+        return v
+
     def test_J_10_ollama_first(self):
         srv = self.ollama("FAIL")
         api = self.chat_api("anthropic", "PASS")
@@ -247,11 +258,7 @@ class AutoOrder(JudgeCase):
         run = self.auto(sid="j12", PATH="/usr/bin:/bin", ANTHROPIC_API_KEY=KEY_A,
                         VALIDATION_GATE_ANTHROPIC_URL=api.url)
         self.assertEqual(api.count, 0, "a metered API was chosen without VALIDATION_GATE_ALLOW_METERED=1")
-        self.assertEqual(run.decision, "block")
-        v = self.verdict()
-        self.assertEqual((v["verdict"], v["error_kind"]), ("ERROR", "no_backend"))
-        self.assertIn("ANTHROPIC_API_KEY set; VALIDATION_GATE_ALLOW_METERED=1 would allow it",
-                      v["reason"])
+        self.assertJudgeOff(run, "ANTHROPIC_API_KEY set; VALIDATION_GATE_ALLOW_METERED=1 would allow it")
 
     def test_J_13_metered_with_opt_in(self):
         api = self.chat_api("anthropic", "FAIL")
@@ -263,9 +270,8 @@ class AutoOrder(JudgeCase):
 
     def test_J_14_claude_login_without_subscription_needs_opt_in(self):
         run = self.auto(sid="j14a", FAKE_CLAUDE_AUTH="other", FAKE_CLAUDE_MODE="PASS")
-        self.assertEqual(run.decision, "block")
         self.assertEqual(self.p_calls(), [], "a non-subscription claude login was used silently")
-        self.assertIn("without a Claude subscription", self.verdict()["reason"])
+        self.assertJudgeOff(run, "without a Claude subscription")
         run = self.auto(sid="j14b", FAKE_CLAUDE_AUTH="other", FAKE_CLAUDE_MODE="PASS",
                         VALIDATION_GATE_ALLOW_METERED="1")
         self.assertEqual(run.decision, "pass")
@@ -277,33 +283,38 @@ class AutoOrder(JudgeCase):
                    VALIDATION_GATE_OPENAI_BASE_URL=api.url)
         env["OPENAI_API_KEY"] = KEY_O
         run = self.auto(sid="j15a", **env)
-        self.assertEqual((run.decision, api.count), ("block", 0), "chosen without a model")
+        self.assertEqual(api.count, 0, "chosen without a model")
+        self.assertJudgeOff(run, "VALIDATION_GATE_OPENAI_MODEL")
         run = self.auto(sid="j15b", VALIDATION_GATE_OPENAI_MODEL="m", **env)
         self.assertEqual((run.decision, api.count), ("pass", 1))
         self.assertEqual(self.verdict()["backend"], "openai-compatible")
 
     def test_J_16_claude_not_logged_in_is_skipped(self):
         run = self.auto(sid="j16", FAKE_CLAUDE_AUTH="none", FAKE_CLAUDE_MODE="PASS")
-        self.assertEqual(run.decision, "block")
         self.assertEqual([c["argv"][:2] for c in self.calls()], [["auth", "status"]])
-        self.assertIn("claude CLI not logged in", self.verdict()["reason"])
+        self.assertJudgeOff(run, "claude CLI not logged in")
 
-    def test_J_17_nothing_configured_fails_closed(self):
+    def test_J_17_nothing_configured_runs_deterministic_only(self):
         srv = self.ollama("PASS", models=())
         run = self.auto(srv.url, sid="j17", PATH="/usr/bin:/bin")
+        self.assertJudgeOff(run, "no judge backend available (Ollama has no model llama3.2:3b",
+                            "claude CLI not found")
+        self.assertEqual(srv.count, 0)
+        off = [ln for ln in self.log().splitlines() if "deeper check off" in ln]
+        self.assertEqual(len(off), 1, "not one log line")
+        for needle in ("ollama pull", "claude auth login"):
+            self.assertIn(needle, off[0])
+        # Without evidence the refusal names the missing evidence, never the judge.
+        tp = H.write_transcript(self.home, "j17n", evidence=False)
+        run = self.run_main(H.PROSE, srv.url, sid="j17n", ancestry="plain", transcript_path=tp,
+                            env_extra=dict(VALIDATION_GATE_JUDGE="auto", PATH="/usr/bin:/bin",
+                                           TMPDIR=self.tmpdir))
         self.assertEqual(run.decision, "block")
-        v = self.verdict()
-        self.assertEqual((v["verdict"], v["error_kind"]), ("ERROR", "no_backend"))
-        self.assertIn("no judge backend available (Ollama has no model llama3.2:3b", v["reason"])
-        self.assertIn("claude CLI not found", v["reason"])
         text = run.out["reason"]
-        self.assertIn("could not verify", text)
-        hint = [ln for ln in text.splitlines() if ln.startswith("Configure a judge backend:")]
-        self.assertEqual(len(hint), 1, "the configuration hint is not one line")
-        for needle in ("ollama pull", "VALIDATION_GATE_JUDGE=anthropic",
-                       "VALIDATION_GATE_ALLOW_METERED=1", "validation-gate/config.json",
-                       "claude auth login"):
-            self.assertIn(needle, hint[0])
+        self.assertTrue(text.startswith("COMPLETION-CLAIM GATE refused this turn's done-claim: "
+                                        "evidence is missing."), text)
+        self.assertNotIn("Configure a judge backend", text)
+        self.assertNotIn("could not verify", text)
         # The subagent gate keeps its fail-open default, and blocks when told to.
         run = self.sub(srv.url, sid="j17s", VALIDATION_GATE_JUDGE="auto", PATH="/usr/bin:/bin")
         self.assertEqual(run.decision, "pass")

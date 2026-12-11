@@ -35,16 +35,38 @@ unless you turn them on. See [What leaves your machine](#what-leaves-your-machin
 1. On every turn end (`Stop`) and every subagent finish (`SubagentStop`), the hook scans
    the final message for completion language (`done`, `fixed`, `resolved`, `deployed`,
    `working`, `verified`, …). No match: it returns `{}` at once.
-2. If matched, it sends the claim and a tail of the transcript to the judge backend
+2. **Deterministic evidence check (main gate, always on, no model needed).** A message
+   that states the work is done must come with observable evidence in the same turn: a
+   command run together with its output, a test result line, a URL with an HTTP status,
+   or a file:line. The first three must come from a tool run in the turn (typed into the
+   final message they cost nothing to invent); a file:line may be cited in the message.
+   "The tests pass" needs a test result line; "deployed" or "live" needs a URL with a
+   status or a command with its output. Without it the turn is refused in two plain
+   sentences that say what is missing and what would satisfy it, for example:
+   `This turn says the tests pass but shows no test result line in any tool output. To
+   satisfy this, run the tests in this turn so their summary line (for example "12 passed
+   in 0.31s") is in the output.` The newest test run decides: one that shows failures,
+   or ran no tests, does not prove the tests pass. Claims come in two tiers. A plain statement that the work is done ("Done.",
+   "Task complete.", "I fixed the parser", "everything is deployed", "all tests pass") is
+   refused without evidence whatever a judge says. Completion wording that may not be a
+   claim about this turn ("Phase 1 was completed by the previous team", "glad it's working
+   now") goes to the judge as before, and is refused without evidence only when there is
+   no judge to read it. Negated, hedged, future, conditional and question forms ("not
+   done yet", "it might be fixed", "once it is deployed", "is it done?"), code, and a
+   word that merely appears ("a fixed-size queue") are not claims. For a plain statement the judge below runs only after this
+   check passes, so it can add a refusal but never remove one; looser wording without
+   evidence is left to the judge to read. With no judge installed or logged in, this
+   check is the whole gate, and the log says so in one `deeper check off: ...` line.
+3. If the check passes (the subagent gate has no such check and starts here), it sends the claim and a tail of the transcript to the judge backend
    with an **adversarial** prompt: *find evidence this claim is unsupported — do NOT
    confirm, disprove.* The judged text is fenced with per-call random markers and
    declared as data, so it cannot forge the fences or pose as instructions.
-3. A claim **PASSES** only if it has a concrete subject, cites observable evidence
+4. A claim **PASSES** only if it has a concrete subject, cites observable evidence
    (file paths, command output, URLs, timestamps, test results) that matches the claim —
    or it explicitly marks itself "pending verification".
-4. On **FAIL** the hook returns `{"decision":"block","reason":"…"}`, which Claude Code
+5. On **FAIL** the hook returns `{"decision":"block","reason":"…"}`, which Claude Code
    surfaces so the assistant must produce the missing evidence before finishing.
-5. Every verdict is written (0600) to a private verdict directory and a log line.
+6. Every verdict is written (0600) to a private verdict directory and a log line.
 
 Safety rails: one block per turn chain (a gate never re-blocks its own continuation, and
 a sibling Stop gate's block no longer exempts it — see `stop_chain.py`), a 90-second hook
@@ -243,7 +265,7 @@ names in a `Location` is never requested. (A `user:password@` part of the `http_
 | `OLLAMA_VERIFIER_MODEL` | `llama3.2:3b` | Verifier model. See [Choosing a verifier model](#choosing-a-verifier-model). |
 | `OLLAMA_VERIFIER_TIMEOUT_S` | `60` | Per-call timeout, seconds; always clamped to the 90 s hook budget. |
 | `OLLAMA_VERIFIER_KEEP_ALIVE` | `24h` | Ollama `keep_alive`, keeps the model warm. |
-| `COMPLETION_GATE_FAIL_CLOSED` | `1` | Verifier unreachable / timed out / unparseable: `1` blocks the claim (fail **closed**), `0` lets it through (logged, and notified if a notifier is set). |
+| `COMPLETION_GATE_FAIL_CLOSED` | `1` | Verifier unreachable / timed out / unparseable: `1` blocks the claim (fail **closed**), `0` lets it through (logged, and notified if a notifier is set). It does not affect the deterministic evidence check, which refuses a done-claim with no evidence either way, and "no judge at all" under `auto` is deterministic-only, not an outage. |
 | `VALIDATION_GATE_STRICT` | *(unset)* | 0.1.x name for the same switch; read only when `COMPLETION_GATE_FAIL_CLOSED` is not set. |
 | `VALIDATION_GATE_MAIN` | `on` | The main gate's mode, for running it beside another completion gate without judging or blocking a turn twice. `on`: as described here. `shadow`: each claim is judged, logged and recorded as under `on` (the opt-in confirmer included), but the gate never blocks and never runs the notifier; each block it would have made is logged as `shadow: would block — <first line>`, and the hook prints no decision. `off`: every `Stop` passes at once with one log line (`pass-through: VALIDATION_GATE_MAIN=off ...`) and nothing is judged. Any other value runs as `on`, and the log says so. The subagent gate does not read it (its switch is `SUBAGENT_GATE_DISABLED`). |
 | `VALIDATION_GATE_STATE_DIR` | `${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate` | Root for verdicts (`completion/`, `subagent/`) and logs (`completion_gate.log`, `subagent_gate.log`). |
@@ -341,7 +363,7 @@ claim verdicts, would-block turns, and the live gate compared with the intent ju
 | `claude-cli` | `claude -p --model haiku` on your own Claude Code login. A judged claim takes about 10-30 s (CLI start-up plus any managed hooks; 12-28 s measured), within the 60 s backend timeout. | Counts against your Claude subscription's usage limits; no API bill. | Yes, to Anthropic. |
 | `anthropic` | The Anthropic Messages API, key from `ANTHROPIC_API_KEY` (the variable name is configurable). | **Metered**: billed per judged claim (one prompt of a few KB of claim and transcript, plus a one-line reply). | Yes, to Anthropic. |
 | `openai-compatible` | Any `/chat/completions` endpoint. | **Metered** for hosted APIs; free for a local server. | Yes, for hosted APIs. |
-| `auto` (default) | The first usable of: Ollama with the model pulled; the `claude` CLI logged in with a Claude subscription; `anthropic`, then `openai-compatible`, **only** with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. While an administrator's config file is refused, Ollama only. Nothing usable: the claim is blocked (fail closed) with a one-line "Configure a judge backend: ..." message. | Never metered unless you opt in. | Depends on the backend found. |
+| `auto` (default) | The first usable of: Ollama with the model pulled; the `claude` CLI logged in with a Claude subscription; `anthropic`, then `openai-compatible`, **only** with `VALIDATION_GATE_ALLOW_METERED=1` and the key variable set. While an administrator's config file is refused, Ollama only. Nothing usable: the gate runs **deterministic-only** (the evidence check decides) and logs one line, `deeper check off: ...`, saying how to turn a judge on. That line is never the refusal reason. | Never metered unless you opt in. | Depends on the backend found. |
 
 `auto` costs a quick check per judged claim: `GET /api/tags` on Ollama (2 s cap) and, if
 that fails, `claude auth status --json` (local, 5 s cap). Pin a backend to skip it.
@@ -461,9 +483,15 @@ fences. Larger models judge better; the 60 s timeout covers a cold load.
   `COMPLETION_GATE_FAIL_CLOSED=0` opt-out. An HTTP error status from Ollama is reported as
   "returned HTTP <code>", not as "unreachable".
 - **No backend at all** (`auto` found no usable Ollama, no logged-in `claude` CLI and
-  no metered opt-in): the block says why each was skipped and has one line starting
-  `Configure a judge backend:` that names the three ways to fix it. The other backends'
-  errors name their own settings (for example `claude auth login`, or the key variable).
+  no metered opt-in): this is not an outage. The main gate runs deterministic-only: a
+  done-claim with evidence in the turn passes, one without is refused with the missing
+  evidence named, and each such `Stop` logs one line, `deeper check off: <why each judge
+  was skipped>; ... To turn the judge on, start Ollama ... or ... claude auth login`. The
+  verdict file records `"judge": "off"`. A judge that is pinned (`VALIDATION_GATE_JUDGE`
+  set to a backend) or found but then fails is still an outage, as above. With
+  `SUBAGENT_GATE_FAIL_CLOSED=1` the subagent gate's block keeps its one-line
+  `Configure a judge backend:` hint. The other backends' errors name their own settings
+  (for example `claude auth login`, or the key variable).
 - **Subagent gate: fails open by default** (`SUBAGENT_GATE_FAIL_CLOSED=0`), because a
   blocked subagent cannot ask a human to restart Ollama. Set it to `1` to block.
 - If anything hangs, a SIGALRM backstop answers before Claude Code's timeout would

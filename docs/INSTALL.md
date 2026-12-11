@@ -13,7 +13,7 @@ with a Claude subscription, or an API you opt in to (README "Choosing a judge ba
 | **Python 3.9+** | CPython, invoked as `python3`; standard library only. |
 | **macOS or Linux** | The gates use `fcntl` and `signal.setitimer`; Windows is not supported. |
 | **Claude Code** | Fires the hooks and honours `{"decision":"block"}`. |
-| **A judge backend** | Ollama (local), or the `claude` CLI logged in with a Claude subscription, or an opt-in API. With none, the main gate blocks completion claims with a "could not verify" message that says how to configure one (fail closed, the default); see [ADMINISTRATOR.md](ADMINISTRATOR.md#when-the-verifier-is-down). |
+| **A judge backend** | Ollama (local), or the `claude` CLI logged in with a Claude subscription, or an opt-in API. Recommended, not required: with none, the main gate runs its deterministic evidence check alone (a done-claim needs a command with its output, a test result, a URL with a status or a file:line in the turn) and logs one `deeper check off` line saying how to turn the judge on; see [ADMINISTRATOR.md](ADMINISTRATOR.md#when-the-verifier-is-down). |
 
 ## 1. Give the gate a judge
 

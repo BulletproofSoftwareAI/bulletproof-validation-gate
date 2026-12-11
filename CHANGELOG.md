@@ -5,6 +5,56 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
+## Unreleased
+
+### Added
+- **Deterministic evidence check in the main gate, always on.** Before any judge, a final
+  message that states the work is done must come with observable evidence in the same
+  turn: a command run together with its output, a test result line, a URL with an HTTP
+  status, or a file:line. The first three must come from a tool run in the turn; a
+  file:line may be cited in the message. "The tests pass" needs a test result line;
+  "deployed" or "live" needs a URL with a status or a command with its output. Without it
+  the turn is refused with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence
+  is missing.` and two plain sentences naming what is missing and what would satisfy it.
+  The newest test run decides: one that shows failures, or ran no tests, does not prove
+  the tests pass. A plain statement that
+  the work is done ("Done.", "Task complete.", "I fixed the parser", "all tests pass") is
+  refused without evidence whatever a judge says; completion wording that may not be a
+  claim about this turn ("Phase 1 was completed by the previous team") goes to the judge
+  as before, and is refused without evidence only when there is no judge. Negated, hedged,
+  conditional and question forms, code, and a word that merely appears ("a fixed-size
+  queue") are not claims. The turn is everything after the last message the user typed
+  (Stop-hook feedback, tool results and other injected entries are not boundaries). Every
+  scan is line- or window-based, linear in the text, and capped (64 KB of the final
+  message, 64 KB per tool result, 2 MB of tool output in all, newest first). No model, no
+  network, standard library only.
+- A message that only says the tests pass ("All tests pass.") is now completion language
+  for the pre-filter, so it is checked (and judged) like any other done-claim.
+- **Zero-sibling CI job** (`tests/zero_sibling.py`): the plugin alone on a clean Linux
+  runner, with no Ollama, no `claude` CLI, no other Bulletproof tool, no `_vendor/`
+  modules and no config, runs every registered hook through `sh -c` as Claude Code does
+  and must refuse an unevidenced done-claim by naming the missing evidence.
+
+### Changed
+- **No judge at all is deterministic-only, not an outage.** Under `auto`, when no Ollama
+  answers with the model and no `claude` CLI is logged in with a subscription (and no
+  metered API is opted in), the main gate no longer blocks every done-claim with "could
+  not verify ... Configure a judge backend". The evidence check decides, and each such
+  `Stop` logs one line, `deeper check off: <why each judge was skipped>; ... To turn the
+  judge on, start Ollama ... or ... claude auth login`. That line is never the refusal
+  reason. The verdict file records `"judge": "off"`. A pinned judge, or one that is found
+  but then fails, is still an outage and fails closed as before. The judge order is
+  unchanged: Ollama, then the `claude` CLI on a subscription, then (opt-in only) a metered
+  API, then deterministic-only.
+- **A judge adds to the evidence check and never replaces it.** For a plain statement that
+  the work is done, the stricter result always wins: a judge PASS cannot let it through
+  without evidence, and a judge FAIL still blocks a claim that has evidence. When the
+  check refuses, the judge is not asked (nothing is sent off the machine). Looser
+  completion wording, which the check cannot tell from a non-claim, is the one case the
+  judge decides alone, as it did before this check existed; with no judge it is refused.
+- Verdict files and the telemetry event carry the check's result (`evidence`,
+  `evidence_check`). The subagent gate and the intent judge are unchanged.
+
 ## 0.4.0 — 2026-12-07
 
 ### Added

@@ -165,7 +165,7 @@ def projects_dir(home, sub="-fixture"):
     return d
 
 
-def transcript_records(sid, kind="sdk-cli", record_sid=None):
+def transcript_records(sid, kind="sdk-cli", record_sid=None, evidence=True):
     rsid = sid if record_sid is None else record_sid
     base = [
         {"type": "user", "message": {"role": "user", "content": "fix the parser"}},
@@ -190,16 +190,28 @@ def transcript_records(sid, kind="sdk-cli", record_sid=None):
             raise ValueError("unknown transcript kind %r" % kind)
         rec["sessionId"] = rsid
         out.append(rec)
+    if evidence:
+        # A command and its output in the turn, so the deterministic evidence check passes
+        # and the judge (the subject of most suites) decides. No entrypoint field, so the
+        # JSON-skip suites still count exactly the three records above.
+        out += [
+            {"type": "assistant", "sessionId": rsid, "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "toolu_fixture_1", "name": "Bash",
+                 "input": {"command": "python -m pytest -q"}}]}},
+            {"type": "user", "sessionId": rsid, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_fixture_1",
+                 "content": "12 passed in 0.31s"}]}},
+        ]
     out.append({"type": "last-prompt", "lastPrompt": "fix the parser", "sessionId": rsid})
     return out
 
 
-def write_transcript(home, sid, kind="sdk-cli", record_sid=None, file_sid=None,
+def write_transcript(home, sid, kind="sdk-cli", record_sid=None, file_sid=None, evidence=True,
                      bad_middle_line=False, trailing_partial=False, extra_records=None,
                      extra_lines=None, sub="-fixture"):
     """<home>/.claude/projects/<sub>/<file_sid or sid>.jsonl."""
     path = os.path.join(projects_dir(home, sub), "%s.jsonl" % (file_sid or sid))
-    lines = [json.dumps(r) for r in transcript_records(sid, kind, record_sid)]
+    lines = [json.dumps(r) for r in transcript_records(sid, kind, record_sid, evidence)]
     if bad_middle_line:
         lines.insert(1, "{not json")
     for rec in extra_records or []:

@@ -12,13 +12,24 @@ block/pass response.
    stdin.
 2. The gate reads `last_assistant_message`. If it contains **no completion language**,
    the gate returns `{}` and the turn ends normally — you see nothing.
-3. If it **does** contain completion language, the gate sends the claim plus a transcript
+3. If it **does** contain completion language and states the work is done, the gate
+   first checks the turn for evidence: a command with its output, a test result line, a
+   URL with an HTTP status (these three from a tool run in the turn), or a file:line.
+   With none, a plain statement that the work is done ("Done.", "I fixed it") is refused
+   at once, and the refusal says in two sentences which evidence is missing and what would
+   satisfy it. Looser completion wording goes to the judge instead, or is refused the same
+   way when there is no judge. This check needs no model and runs even with no judge
+   installed.
+   Otherwise the gate sends the claim plus a transcript
    tail to the judge (`VALIDATION_GATE_JUDGE`; the local Ollama verifier when it is
    available) and waits for a verdict.
 4. **PASS** → the turn is allowed through.
 5. **FAIL** → the gate returns `{"decision":"block","reason":"…"}`. Claude Code surfaces
    the refutation and the assistant is forced to continue and produce evidence.
-6. **Verifier down** (unreachable, timed out, unparseable reply, or a verdict other than
+6. **No judge at all** (`auto` found no Ollama and no logged-in `claude` CLI) → the
+   evidence check above decides alone, and the log has one `deeper check off` line
+   saying how to turn the judge on.
+7. **Verifier down** (unreachable, timed out, unparseable reply, or a verdict other than
    PASS/FAIL) → the main gate blocks
    with a "could not verify" message by default (fail closed); the subagent gate lets
    the report through by default. Both are configurable — see
