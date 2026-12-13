@@ -27,7 +27,9 @@ sockets against a stub Ollama on a free 127.0.0.1 port.
   X-13  an OLLAMA_URL urllib cannot even build a request from (a malformed IPv6 literal,
         an unclosed bracket, an empty host, a port over 65535, spaces and control
         characters, NUL from the config file): both gates, judge auto and ollama, print
-        their documented ERROR decision with rc 0 and no traceback
+        their documented ERROR decision with rc 0 and no traceback. (X-09/X-13 under auto:
+        a URL WITHOUT userinfo leaves no judge at all, so the main gate's documented decision
+        is deterministic-only, a pass on the harness transcript's evidence; see judge_off)
   X-14  ambiguous userinfo (no scheme and '://' inside the password, '@' and ':' in the
         password, several '@'): the password is in no stdout, stderr, log, verdict file
         or notifier body, with either gate and either judge. Also compatibility
@@ -333,6 +335,14 @@ def body_notifier(home):
 # The CLI the `auto` probe looks for: absent, so `auto` finds no backend.
 NO_CLI = {"VALIDATION_GATE_CLAUDE_CLI_CMD": "vg-no-such-cli"}
 
+
+def judge_off(judge, url):
+    """Under `auto`, a URL without userinfo that answers nothing leaves no judge at all, so
+    the main gate runs deterministic-only (its evidence check decides; the harness transcript
+    has evidence, so it passes) and logs that the deeper check is off. A URL with userinfo
+    is refused before any probe: an ERROR, exactly as with a pinned judge."""
+    return judge == "auto" and CRED not in url
+
 ODD_VERDICTS = (
     json.dumps({"verdict": "N/A", "reason": "cannot judge", "missing_evidence": ""}),
     json.dumps({"reason": "no verdict field", "missing_evidence": ""}),
@@ -503,10 +513,7 @@ class FailClosedPaths(H.GateTestCase):
         for name, url in cred_urls().items():
             tag = "x09%s-%s" % (judge[0], name)
             main = self.run_main(H.PROSE, url, sid=tag + "-m", env_extra=env)
-            self.assertEqual(main.decision, "block", name)
-            self.assertIn("could not verify", main.out["reason"], name)
-            self.assertEqual(H.latest_verdict(self.home, "completion")["verdict"]["verdict"],
-                             "ERROR", name)
+            self.assertMainOutcome(main, judge, url, name)
             closed = self.run_sub(H.PROSE, url, sid=tag + "-sc",
                                   env_extra=dict(env, SUBAGENT_GATE_FAIL_CLOSED="1"))
             self.assertEqual(closed.decision, "block", name)
@@ -518,6 +525,17 @@ class FailClosedPaths(H.GateTestCase):
             runs += [(name, main), (name + "/sub-closed", closed), (name + "/sub-open", opened)]
         self.assertNoCred(runs)
 
+    def assertMainOutcome(self, main, judge, url, name):
+        v = H.latest_verdict(self.home, "completion")["verdict"]
+        if judge_off(judge, url):
+            self.assertEqual((main.decision, v["verdict"], v["judge"]), ("pass", "PASS", "off"),
+                             name)
+            self.assertIn("deeper check off: no judge backend available", self.log(), name)
+            return
+        self.assertEqual(main.decision, "block", name)
+        self.assertIn("could not verify", main.out["reason"], name)
+        self.assertEqual(v["verdict"], "ERROR", name)
+
     def test_X_09_auto(self):
         self.x09("auto")
 
@@ -527,6 +545,7 @@ class FailClosedPaths(H.GateTestCase):
     def test_X_09_failopen_notify(self):
         notifier = body_notifier(self.home)
         runs = []
+        notified = 0
         for judge in ("auto", "ollama"):
             for name, url in cred_urls().items():
                 run = self.run_main(H.PROSE, url, sid="x09n%s-%s" % (judge[0], name),
@@ -535,9 +554,11 @@ class FailClosedPaths(H.GateTestCase):
                                                    VALIDATION_GATE_NOTIFY=notifier))
                 self.assertEqual(run.decision, "pass", name)
                 runs.append((judge + "/" + name, run))
+                # deterministic-only is not an outage: nothing to notify
+                notified += 0 if judge_off(judge, url) else 1
         with open(os.path.join(self.home, "x09-notify.txt"), encoding="utf-8") as fh:
             notes = fh.read()
-        self.assertEqual(notes.count("\n"), len(runs))
+        self.assertEqual(notes.count("\n"), notified)
         self.assertNotIn(CRED, notes)
         self.assertNoCred(runs)
 
@@ -587,10 +608,7 @@ class FailClosedPaths(H.GateTestCase):
                 env[url_var] = url
                 url = H.free_port_url()
             main = self._run_url("main", url, tag + "-m", env, via_config)
-            self.assertEqual(main.decision, "block", name)
-            self.assertIn("could not verify", main.out["reason"], name)
-            self.assertEqual(H.latest_verdict(self.home, "completion")["verdict"]["verdict"],
-                             "ERROR", name)
+            self.assertMainOutcome(main, judge, env[url_var] if url_var else url, name)
             fopen = self._run_url("main", url, tag + "-mo", dict(
                 env, COMPLETION_GATE_FAIL_CLOSED="0", VALIDATION_GATE_NOTIFY=notifier), via_config)
             self.assertEqual(fopen.decision, "pass", name)
@@ -758,12 +776,14 @@ class FailClosedPaths(H.GateTestCase):
         in the same environment reaches nothing, and the block names the refusal."""
         proxy = self.recording_proxy()
         env = dict(NO_CLI, **proxy.env())
-        for sid, url, judge in (("x15c-h", "http://%s/api/generate" % PROXY_HOST, "ollama"),
-                                ("x15c-s", "https://%s/api/generate" % PROXY_HOST, "ollama"),
-                                ("x15c-a", "http://%s/api/generate" % PROXY_HOST, "auto")):
+        # auto: the probe reaches the proxy, finds no judge, and runs deterministic-only
+        for sid, url, judge, want in (
+                ("x15c-h", "http://%s/api/generate" % PROXY_HOST, "ollama", "block"),
+                ("x15c-s", "https://%s/api/generate" % PROXY_HOST, "ollama", "block"),
+                ("x15c-a", "http://%s/api/generate" % PROXY_HOST, "auto", "pass")):
             run = self.run_main(H.PROSE, url, sid=sid,
                                 env_extra=dict(env, VALIDATION_GATE_JUDGE=judge))
-            self.assertEqual(run.decision, "block", sid)
+            self.assertEqual(run.decision, want, sid)
         self.assertEqual([line.split(" ")[:2] for line in proxy.lines],
                          [["POST", "http://%s/api/generate" % PROXY_HOST],
                           ["CONNECT", PROXY_HOST],

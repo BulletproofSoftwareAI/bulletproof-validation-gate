@@ -70,9 +70,11 @@ class PrivacyDefaults(H.GateTestCase):
         self.assertNotIn("Gemini confirmer", self.log())
 
     def test_P_02(self):
+        # Defaults with no judge anywhere: deterministic-only. The harness transcript has a
+        # command and its output, so the claim passes; one log line says the judge is off.
         run = self.run_default(H.MAIN_GATE, H.PROSE, H.free_port_url(), "p02")
-        self.assertEqual(run.decision, "block")
-        self.assertIn("could not verify", run.out["reason"])
+        self.assertEqual(run.decision, "pass")
+        self.assertIn("deeper check off: no judge backend available", self.log())
         self.assertNothingExternal()
 
     def test_P_03(self):
