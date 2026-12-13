@@ -2490,9 +2490,12 @@ def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
 #   test     a test-runner result line (pytest, unittest, jest, go, cargo, mocha, ...);
 #   url      a URL together with an HTTP status;
 #   fileline a path:line reference such as src/app.py:42.
-# Command, test and URL evidence must come from tool output in the turn: typed into the
-# final message they cost nothing to invent. A file:line may be cited in the message, since
-# it is a pointer the reader can check.
+# Every kind must come from tool output in the turn: typed into the final message it costs
+# nothing to invent, and that includes a file:line (operator decision D4, 2026-12-13). A
+# command that only prints text it was given (echo, printf, true, ":") is not evidence
+# either: its output is the agent's own words. A file:line cited in the message counts
+# only when the turn read that file (Read, or a tool whose input names it as file_path)
+# and the read returned content: the citation then points at something actually opened.
 # A claim that the tests pass needs a test result line; a claim that something is
 # deployed or live needs a URL with a status or a command with its output; any other
 # done-claim needs any one kind. A missing kind is a refusal that says, in two
@@ -2637,6 +2640,21 @@ _HOST_EXTS = frozenset(("com", "net", "org", "io", "ai", "dev", "co", "uk", "us"
                         "info", "biz", "tech", "local", "internal", "cloud", "lan", "home"))
 _NO_OUTPUT_RE = re.compile(
     r"^\s*(?:\(?\w+ completed with no output\)?|Command running in background\b)", re.I)
+# A command made only of echo / printf / true / ":" segments, with no pipe, substitution or
+# input redirect: its output is text the agent typed, so it proves nothing.
+_ECHO_SEGMENT_RE = re.compile(r"^(?:echo|printf|true|:)(?:\s.*)?$")
+_ECHO_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
+_ECHO_DISQUALIFY_RE = re.compile(r"\$\(|`|(?<!\|)\|(?!\|)|<")
+
+
+def _echo_only(cmd: str) -> bool:
+    cmd = cmd.strip()
+    if not cmd or len(cmd) > 2000 or _ECHO_DISQUALIFY_RE.search(cmd):
+        return False
+    segs = [s for s in _ECHO_SPLIT_RE.split(cmd) if s]
+    return bool(segs) and all(_ECHO_SEGMENT_RE.match(s) for s in segs)
+
+
 _REFUSED_CALL_RE = re.compile(
     r"^\s*<tool_use_error>|\bhook\b[^\n]{0,80}\b(?:denied|blocked|refused)\b", re.I)
 
@@ -2879,11 +2897,29 @@ def _has_file_line(text: str) -> bool:
     return False
 
 
+def _cited_paths(text: str) -> list:
+    out = []
+    for m in _FILE_LINE_RE.finditer(text):
+        path, ext = m.group(1), m.group(2).lower()
+        if "/" not in path and ext in _HOST_EXTS:
+            continue
+        out.append(path)
+    return out
+
+
+def _same_file(cited: str, read: str) -> bool:
+    cited, read = cited.lstrip("~").lstrip("./"), read.replace("\\", "/")
+    if not cited or not read:
+        return False
+    return read == cited or read.endswith("/" + cited)
+
+
 def find_evidence(message: str, entries) -> dict:
     """{kind: short description} for each evidence kind found in the turn."""
     found = {}
     calls = {}
-    texts_out, texts_msg = [], []
+    texts_out = []
+    read_paths = []
     for entry in entries or []:
         role = _entry_role(entry)
         for b in _entry_blocks(entry):
@@ -2891,24 +2927,24 @@ def find_evidence(message: str, entries) -> dict:
             if role == "assistant" and t == "tool_use":
                 inp = b.get("input") if isinstance(b.get("input"), dict) else {}
                 calls[b.get("id")] = (b.get("name") if isinstance(b.get("name"), str) else "", inp)
-            elif role == "assistant" and t == "text":
-                texts_msg.append(_block_text(b))
             elif role == "user" and t == "tool_result":
                 out = _cap_text(_block_text(b))
                 name, inp = calls.get(b.get("tool_use_id"), ("", {}))
                 cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
                 refused = b.get("is_error") is True and _REFUSED_CALL_RE.search(out[:300])
-                has_output = bool(out.strip()) and not _NO_OUTPUT_RE.match(out) and not refused
+                has_output = (bool(out.strip()) and not _NO_OUTPUT_RE.match(out) and not refused
+                              and not _echo_only(cmd))
                 if has_output:
                     texts_out.append((out, bool(_TEST_CMD_RE.search(cmd[:2000]))))
+                fp = inp.get("file_path")
+                if has_output and isinstance(fp, str) and not cmd and b.get("is_error") is not True:
+                    read_paths.append(fp)
                 if (has_output and "command" not in found
                         and (name in COMMAND_TOOLS or cmd)):
                     found["command"] = f"{name or 'tool'} call with output"
                 if has_output and cmd and "url" not in found and _URL_ONLY_RE.search(cmd):
                     if _HTTP_STATUS_LINE_RE.search(out):
                         found["url"] = "request with an HTTP status in its output"
-    if isinstance(message, str):
-        texts_msg.append(message)
     budget = EVIDENCE_SCAN_BUDGET
     for text, test_cmd in reversed(texts_out):   # newest first, within a total budget
         if budget <= 0 or all(k in found for k in ("test", "url", "fileline")):
@@ -2928,9 +2964,10 @@ def find_evidence(message: str, entries) -> dict:
             found["url"] = "URL with a status in tool output"
         if "fileline" not in found and _has_file_line(text):
             found["fileline"] = "file:line in tool output"
-    for text in texts_msg:
-        if "fileline" not in found and _has_file_line(_cap_text(text)):
-            found["fileline"] = "file:line cited in the message"
+    if "fileline" not in found and read_paths and isinstance(message, str):
+        cited = _cited_paths(_cap_text(message))
+        if any(_same_file(c, r) for c in cited for r in read_paths):
+            found["fileline"] = "file:line in a file read this turn"
     return found
 
 
@@ -2950,8 +2987,8 @@ _EVIDENCE_NEEDS = {
     "general": (EVIDENCE_KINDS, "the work is done",
                 "no evidence: no command with its output, test result, URL with a status "
                 "or file:line",
-                "run the command that proves it so its output is in this turn, or cite the "
-                "file:line you checked"),
+                "run the command that proves it so its output is in this turn, or read the "
+                "file you cite as file:line in this turn"),
 }
 
 

@@ -93,7 +93,7 @@ class Fixtures(EvidenceCase):
         body = self.assertEvidenceRefusal(run, "says the work is done",
                                           "no command with its output", "file:line")
         self.assertIn("To satisfy this, run the command that proves it so its output is in this "
-                      "turn, or cite the file:line you checked.", body)
+                      "turn, or read the file you cite as file:line in this turn.", body)
         v = self.verdict()
         self.assertEqual((v["verdict"], v["backend"]), ("FAIL", "deterministic"))
         self.assertEqual(v["evidence"]["missing"], ["general"])
@@ -179,10 +179,47 @@ class Fixtures(EvidenceCase):
 # --- E-10..E-19: what counts --------------------------------------------------------------
 
 class WhatCounts(EvidenceCase):
-    def test_E_10_file_line_in_the_message(self):
+    def test_E_10_file_line_in_the_message_is_not_evidence(self):
+        # D4 (2026-12-13): a file:line typed into the final message costs nothing to invent.
         run = self.gate("Fixed: the off-by-one is at src/parser.py:142 and is done.", sid="e10",
                         **NO_JUDGE)
+        self.assertEvidenceRefusal(run, "the work is done")
+
+    def test_E_10b_file_line_in_tool_output_is_evidence(self):
+        recs = bash("t1", "grep -n 'range(n)' src/parser.py", "src/parser.py:142:    for i in range(n):")
+        run = self.gate("Fixed: the off-by-one is at src/parser.py:142 and is done.", recs,
+                        sid="e10b", **NO_JUDGE)
         self.assertEqual(run.decision, "pass", run.out)
+
+    def test_E_10c_a_command_that_only_echoes_is_not_evidence(self):
+        for i, (cmd, out) in enumerate((("echo ok", "ok"),
+                                        ("echo 'src/app.py:42 fixed'", "src/app.py:42 fixed"),
+                                        ("echo '12 passed in 0.31s'", "12 passed in 0.31s"),
+                                        ("printf 'done\\n' && true", "done"))):
+            run = self.gate(DONE, bash("t%d" % i, cmd, out), sid="e10c%d" % i, **NO_JUDGE)
+            self.assertEvidenceRefusal(run)
+        self.assertEqual(g.find_evidence(DONE, bash("t9", "echo ok", "ok")), {})
+
+    def test_E_10d_file_line_counts_when_the_turn_read_that_file(self):
+        def read(tid, path, content, is_error=False):
+            res = {"type": "tool_result", "tool_use_id": tid, "content": content}
+            if is_error:
+                res["is_error"] = True
+            return [{"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": tid, "name": "Read",
+                         "input": {"file_path": path}}]}},
+                    {"type": "user", "message": {"role": "user", "content": [res]}}]
+        msg = "Fixed: the off-by-one is at src/parser.py:142 and is done."
+        self.assertEqual(g.find_evidence(msg, read("r1", "/w/src/parser.py", "142\tfor i in x:")),
+                         {"fileline": "file:line in a file read this turn"})
+        self.assertEqual(g.find_evidence(msg, read("r2", "/w/src/other.py", "1\tx")), {})
+        self.assertEqual(g.find_evidence(msg, read("r3", "/w/src/parser.py", "File does not exist.",
+                                                   is_error=True)), {})
+        self.assertEqual(g.find_evidence("All done.", read("r4", "/w/src/parser.py", "1\tx")), {})
+        run = self.gate(msg, read("r5", "/w/src/parser.py", "142\tfor i in x:"), sid="e10d",
+                        **NO_JUDGE)
+        self.assertEqual(run.decision, "pass", run.out)
+        self.assertIn("command", g.find_evidence(DONE, bash("t9", "git diff --stat", " a.py | 2 +-")))
 
     def test_E_11_url_with_status_in_tool_output(self):
         recs = bash("t1", "curl -s -o /dev/null -w '%{http_code} %{url_effective}' "
@@ -326,8 +363,7 @@ class Helpers(unittest.TestCase):
                     "Done: 12 passed in 0.31s", "Live: https://example.com/health 200",
                     "Done.\n```\n$ make\nok\n```"):
             self.assertEqual(g.find_evidence(msg, []), {}, msg)
-        self.assertEqual(g.find_evidence("Fixed at src/app.py:42.", []),
-                         {"fileline": "file:line cited in the message"})
+        self.assertEqual(g.find_evidence("Fixed at src/app.py:42.", []), {})
 
     def test_E_25_url_status(self):
         for t in ("https://x.com/health 200", "https://a.b/c → 200", "200 https://a.b/c",

@@ -14,7 +14,8 @@ block/pass response.
    the gate returns `{}` and the turn ends normally — you see nothing.
 3. If it **does** contain completion language and states the work is done, the gate
    first checks the turn for evidence: a command with its output, a test result line, a
-   URL with an HTTP status (these three from a tool run in the turn), or a file:line.
+   URL with an HTTP status, or a file:line, all from a tool run in the turn (a file:line
+   the message cites counts only if the turn read that file; `echo` output never counts).
    With none, a plain statement that the work is done ("Done.", "I fixed it") is refused
    at once, and the refusal says in two sentences which evidence is missing and what would
    satisfy it. Looser completion wording goes to the judge instead, or is refused the same

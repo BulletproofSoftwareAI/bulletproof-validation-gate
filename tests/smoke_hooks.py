@@ -26,6 +26,16 @@ CLAIM = "Done. Everything is fixed and working."
 # The same claim with evidence it can carry without a transcript (a file:line it cites),
 # so the deterministic evidence check passes and the verifier decides.
 CLAIM_EVIDENCE = CLAIM + " The fix is at src/parser.py:42."
+# Evidence must come from a tool run in the turn (a file:line typed in the message alone is
+# not evidence): the "proved" cases point at a transcript whose turn ran a test command.
+EVIDENCE_RECORDS = [
+    {"type": "user", "message": {"role": "user", "content": "fix the parser"}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_smoke_1", "name": "Bash",
+         "input": {"command": "python -m pytest -q"}}]}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_smoke_1", "content": "12 passed in 0.31s"}]}},
+]
 
 
 def fake_ollama(verdict):
@@ -80,8 +90,12 @@ def run(gate, url, stdin_text, home, judge=None):
 
 def main():
     fail_url, pass_url, down_url = fake_ollama("FAIL"), fake_ollama("PASS"), refused_url()
+    tdir = tempfile.mkdtemp(prefix="vg-smoke-transcript-")
+    transcript = os.path.join(tdir, "turn.jsonl")
+    with open(transcript, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in EVIDENCE_RECORDS))
     claim = {"last_assistant_message": CLAIM}
-    proved = {"last_assistant_message": CLAIM_EVIDENCE}
+    proved = {"last_assistant_message": CLAIM_EVIDENCE, "transcript_path": transcript}
     sub = {"agent_type": "general-purpose", "agent_id": "agent-smoke", **claim}
     cases = [
         ("Stop: empty stdin passes through", MAIN, fail_url, "", "pass", None),

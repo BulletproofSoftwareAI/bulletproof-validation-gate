@@ -11,8 +11,9 @@ and `tests/test_hook_registration.py` fails if they disagree).
 - **Deterministic evidence check in the main gate, always on.** Before any judge, a final
   message that states the work is done must come with observable evidence in the same
   turn: a command run together with its output, a test result line, a URL with an HTTP
-  status, or a file:line. The first three must come from a tool run in the turn; a
-  file:line may be cited in the message. "The tests pass" needs a test result line;
+  status, or a file:line. All of it must come from a tool run in the turn: a file:line
+  counts when it is in tool output, or when the message cites it and the turn read that
+  file; a command that only echoes text (`echo`, `printf`, `true`) is not evidence. "The tests pass" needs a test result line;
   "deployed" or "live" needs a URL with a status or a command with its output. Without it
   the turn is refused with `COMPLETION-CLAIM GATE refused this turn's done-claim: evidence
   is missing.` and two plain sentences naming what is missing and what would satisfy it.

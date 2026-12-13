@@ -38,8 +38,10 @@ unless you turn them on. See [What leaves your machine](#what-leaves-your-machin
 2. **Deterministic evidence check (main gate, always on, no model needed).** A message
    that states the work is done must come with observable evidence in the same turn: a
    command run together with its output, a test result line, a URL with an HTTP status,
-   or a file:line. The first three must come from a tool run in the turn (typed into the
-   final message they cost nothing to invent); a file:line may be cited in the message.
+   or a file:line. All of it must come from a tool run in the turn (typed into the final
+   message it costs nothing to invent): a file:line counts when it is in tool output, or
+   when the message cites it and the turn read that file. A command that only echoes text
+   (`echo`, `printf`) proves nothing.
    "The tests pass" needs a test result line; "deployed" or "live" needs a URL with a
    status or a command with its output. Without it the turn is refused in two plain
    sentences that say what is missing and what would satisfy it, for example:
