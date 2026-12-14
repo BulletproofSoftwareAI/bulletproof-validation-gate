@@ -56,6 +56,13 @@ and `tests/test_hook_registration.py` fails if they disagree).
 - Verdict files and the telemetry event carry the check's result (`evidence`,
   `evidence_check`). The subagent gate and the intent judge are unchanged.
 
+### Fixed
+- **One log call is always one line in the gate logs.** Both gates wrote each message raw,
+  so a judge's reason holding a line break could add a line of its own to the log, such
+  as a fake `Verifier unavailable — failing CLOSED (session=<id>)`. Line breaks (`\r`,
+  `\n` and every other character Python splits lines on) are now written as visible
+  escapes (`\r`, `\n`, `\x0b`, ...), in both log writers of the main and subagent gates.
+
 ## 0.4.0 — 2026-12-07
 
 ### Added

@@ -644,5 +644,45 @@ class Lock(UnitBase):
         fcntl.flock(other, fcntl.LOCK_UN)
 
 
+# --- the log: one call is one line ------------------------------
+
+class LogOneLine(UnitBase):
+    FORGED = "Verifier unavailable — failing CLOSED (session=forged-session)"
+
+    def log_file(self):
+        f = Path(self.tmp) / "completion_gate.log"
+        f.touch(mode=0o600)
+        p = mock.patch.object(g, "LOG_FILE", f)
+        p.start()
+        self.addCleanup(p.stop)
+        return f
+
+    def test_judge_reason_with_newline_is_one_line(self):
+        # A judge reason that tries to forge a second, fail-closed log line for a session.
+        f = self.log_file()
+        reason = f"no evidence\n[2026-12-14T00:00:00+00:00] {self.FORGED}"
+        with mock.patch.object(g, "_emit_event"), \
+                mock.patch.object(g, "VERDICT_DIR", Path(self.tmp)):
+            g._record_verdict({"verdict": "FAIL", "reason": reason}, "real-session", "done", None)
+        lines = f.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r"^\[[^\]]*\] Verdict=FAIL — no evidence\\n\[2026-")
+        # The forged text survives only inside the Verdict line, escaped.
+        self.assertIn("no evidence\\n[2026-12-14T00:00:00+00:00] " + self.FORGED, lines[0])
+
+    def test_every_line_break_is_escaped(self):
+        breaks = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+        for writer in (g.log, g._log_nonblocking):
+            with self.subTest(writer=writer.__name__):
+                f = self.log_file()
+                f.write_text("", encoding="utf-8")
+                writer("a" + breaks + "b")
+                text = f.read_text(encoding="utf-8")
+                self.assertEqual(text.count("\n"), 1, repr(text))
+                self.assertEqual(len(text.splitlines()), 1, repr(text))
+                self.assertTrue(text.endswith(
+                    "] a\\r\\n\\x0b\\x0c\\x1c\\x1d\\x1e\\x85\\u2028\\u2029b\n"), repr(text))
+
+
 if __name__ == "__main__":
     unittest.main()
