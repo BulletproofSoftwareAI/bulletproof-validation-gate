@@ -503,6 +503,19 @@ def _write_private(path, text: str) -> None:
         return
 
 
+# Every character str.splitlines() breaks a line on, written as a visible escape instead, so
+# a message (a judge's reason, a path, a command) can never start a log line of its own.
+_LOG_LINE_BREAKS = str.maketrans({
+    "\r": "\\r", "\n": "\\n", "\v": "\\x0b", "\f": "\\x0c", "\x1c": "\\x1c",
+    "\x1d": "\\x1d", "\x1e": "\\x1e", "\x85": "\\x85", "\u2028": "\\u2028",
+    "\u2029": "\\u2029"})
+
+
+def _one_line(msg: object) -> str:
+    """The message as exactly one log line: line breaks escaped, never written raw."""
+    return str(msg).translate(_LOG_LINE_BREAKS)
+
+
 def log(msg: str) -> None:
     ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
@@ -510,7 +523,7 @@ def log(msg: str) -> None:
         try:
             fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             try:
-                os.write(fd, f"[{ts}] {msg}\n".encode("utf-8"))
+                os.write(fd, f"[{ts}] {_one_line(msg)}\n".encode("utf-8"))
             finally:
                 os.close(fd)
             os.chmod(LOG_FILE, 0o600)
@@ -529,7 +542,7 @@ def _log_nonblocking(msg: str) -> None:
     """
     try:
         ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        line = f"[{ts}] {msg}\n".encode("utf-8")
+        line = f"[{ts}] {_one_line(msg)}\n".encode("utf-8")
         fd = os.open(str(LOG_FILE),
                      os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
