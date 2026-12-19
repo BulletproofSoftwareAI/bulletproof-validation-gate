@@ -5,6 +5,21 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
+## Unreleased
+
+### Added
+- **The done-check's decision logic is bulletproof-core's, vendored.** The completion-language
+  pre-filter, the claim tiers, the deterministic evidence check, the judge prompt and verdict
+  parser, the refusal texts and the transcript turn reader now come from bulletproof-core's
+  `done_check` policy, copied unchanged into `vendor/bulletproof_core/` (commit and per-file
+  SHA-256 in `vendor/VENDORED.json`; `tools/update_vendored_core.py` refreshes it). The gate
+  keeps its names as re-exports, its judge backends, its config and its packaging. Behaviour is
+  unchanged: the 43-case golden corpus in bulletproof-core
+  (`tests/golden/claude_code/done_check`, recorded from this gate at e72c02c) replays
+  byte-identical against this gate. A gate whose `vendor/` is missing or broken refuses every
+  done-claim with an install-problem message instead of letting it through. Install: keep
+  `vendor/` next to the gates (`install.sh` checks for it).
+
 ## 0.5.0 — 2026-12-19
 
 ### Added
