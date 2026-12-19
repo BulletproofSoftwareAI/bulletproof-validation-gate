@@ -9,6 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import io  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
@@ -480,6 +481,21 @@ class Hook(H.GateTestCase):
         self.assertEqual(recs[0]["would"], "pass")
 
 
+    def test_I_29_a_missing_core_is_recorded_not_a_crash(self):
+        # Without its vendored core the gate imports with CORE_PROBLEM set and no
+        # COMPLETION_RE: the shadow judge must log why the turn was not judged.
+        shutil.rmtree(os.path.join(self.gov, "vendor"))
+        srv = self.ollama("custom", response_text=both([c1()], [v("C1", "supported", "T2")]))
+        proc, _ = self.run_hook(self.payload(SESSION, "All tests pass."), srv.url,
+                                VALIDATION_GATE_INTENT="shadow", VALIDATION_GATE_INTENT_FOREGROUND="1")
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+        recs = self.records()
+        self.assertEqual(len(recs), 1, "the turn was dropped without a record")
+        self.assertEqual((recs[0]["source"], recs[0]["judged"], recs[0]["error_kind"]),
+                         ("hook", False, "core"))
+        self.assertIn("vendored bulletproof-core could not be imported", recs[0]["error"])
+        self.assertEqual(srv.count, 0)
+
 class ReplayAndReport(unittest.TestCase):
     def setUp(self):
         self.root = os.path.join(HOME, "replay-%s" % self.id().rsplit(".", 1)[-1])
@@ -518,6 +534,22 @@ class ReplayAndReport(unittest.TestCase):
                          ("replay-refused", "All done: the parser is fixed.", 2),
                          "the refused message, judged on the calls made before the refusal")
 
+
+    def test_I_30_replay_and_report_name_a_missing_core(self):
+        problem = "its vendored bulletproof-core could not be imported (ModuleNotFoundError)"
+        with mock.patch.dict(ij.cg.__dict__, {"CORE_PROBLEM": problem}):
+            del ij.cg.__dict__["COMPLETION_RE"]
+            args = ij.argparse.Namespace(projects_dir=self.root, days=1, limit=10, per_session=5,
+                                         level="standard", out=self.out, refused=False)
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(ij.replay_main(args), 1)
+            self.assertIn(problem, err.getvalue())
+            self.assertFalse(os.path.exists(self.out))
+            rec = ij.evaluate_turn("All tests pass.", [], [], source="replay", session_id="s",
+                                   transcript="t.jsonl")
+        self.assertEqual((rec["judged"], rec["error_kind"]), (False, "core"))
+        rep = ij.build_report([rec])
+        self.assertEqual((rep["errors"], rep["not_selected"]), ({"core": 1}, 0))
 
 if __name__ == "__main__":
     unittest.main()

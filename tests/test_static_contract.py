@@ -281,6 +281,7 @@ class StaticContract(unittest.TestCase):
     def test_S_11(self):
         allowed = {"contextlib", "errno", "fcntl", "hashlib", "json", "os", "re", "secrets",
                    "signal", "socket", "stat", "subprocess", "sys", "time", "urllib.error",
+                   "importlib.util",  # loads the vendored core from vendor/ only
                    "urllib.request", "datetime", "pathlib", "__future__", "emit", "stop_chain",
                    "unicodedata",  # stdlib; URL redaction judges the NFKC form (0.3.4)
                    # the vendored bulletproof-core (vendor/, pinned by VENDORED.json)

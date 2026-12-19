@@ -41,6 +41,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -86,12 +87,15 @@ except Exception:  # pragma: no cover - defensive; telemetry is never load-beari
 # deterministic evidence check, the judge prompt and verdict parser, the refusal texts and
 # the turn reader -- is bulletproof-core's, vendored unchanged under vendor/
 # (vendor/VENDORED.json pins the source commit and every file's sha256; tools/
-# update_vendored_core.py refreshes it). Only this directory's own vendor/ copy is used:
-# it goes first on sys.path, and every bulletproof_core module loaded must be a file
-# under vendor/ (a copy elsewhere, a namespace package or one imported earlier is
-# refused). A gate whose vendored core cannot be loaded that way refuses every message
-# that could be a done-claim (CORE_PROBLEM, see main) instead of letting it through.
-_CORE_VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
+# update_vendored_core.py refreshes it). Only the vendor/ copy beside this file's real
+# path (a symlinked hook included) is used: the package is loaded from
+# vendor/bulletproof_core/__init__.py and its submodules only from that directory, never
+# searched for on sys.path, so no other copy's code runs; and every bulletproof_core
+# module loaded must be a file under vendor/ (a copy elsewhere, a namespace package or one
+# imported earlier is refused). A gate whose vendored core cannot be loaded that way
+# refuses every message that could be a done-claim (CORE_PROBLEM, see main) instead of
+# letting it through.
+_CORE_VENDOR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor")
 CORE_PROBLEM = None
 
 
@@ -108,13 +112,32 @@ def _core_module_outside_vendor():
     return None
 
 
+def _load_vendored_core_package():
+    """Register bulletproof_core from vendor/bulletproof_core/__init__.py, with that
+    directory as its only submodule search path. sys.path is never searched: a missing
+    vendored package raises here before any other copy could run."""
+    if "bulletproof_core" in sys.modules:   # loaded earlier, from vendor/ (checked first)
+        return
+    package = os.path.join(_CORE_VENDOR, "bulletproof_core")
+    init = os.path.join(package, "__init__.py")
+    if not os.path.isfile(init):
+        raise ImportError("vendor/bulletproof_core/__init__.py is missing")
+    spec = importlib.util.spec_from_file_location("bulletproof_core", init,
+                                                  submodule_search_locations=[package])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["bulletproof_core"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("bulletproof_core", None)
+        raise
+
+
 try:
     _outside = _core_module_outside_vendor()
     if _outside is not None:
         raise ImportError("%s was already loaded from outside vendor/" % _outside)
-    while _CORE_VENDOR in sys.path:
-        sys.path.remove(_CORE_VENDOR)
-    sys.path.insert(0, _CORE_VENDOR)
+    _load_vendored_core_package()
     from bulletproof_core.adapters import claude_code_transcript as _core_transcript
     from bulletproof_core.adapters.claude_code_transcript import (  # noqa: F401 - re-exported
         BLOCK_TEXT_MAX_DEPTH, EVIDENCE_TAIL_BYTES, _block_text, _entry_blocks, _entry_role,

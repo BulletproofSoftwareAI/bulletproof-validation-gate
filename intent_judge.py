@@ -867,7 +867,23 @@ def evaluate_turn(message: str, turn: list, earlier: list, *, source: str, sessi
     """Judge one turn and return the shadow record (not written; see append_record).
 
     The judge runs when the turn is selected at its effective level. The record holds
-    what EVERY level would have decided, for each level that would have judged the turn."""
+    what EVERY level would have decided, for each level that would have judged the turn.
+    A gate whose vendored core could not be imported (cg.CORE_PROBLEM) has no pre-filter
+    to select with: the record says so (judged false, error_kind "core") instead."""
+    if cg.CORE_PROBLEM is not None:
+        rec = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "source": source, "session_id": session_id,
+            "transcript": os.path.basename(transcript or ""),
+            "message_chars": len(message),
+            "message_sha256": hashlib.sha256(message.encode("utf-8", "replace")).hexdigest(),
+            "message_head": _squash(message, 240),
+        }
+        if extra:
+            rec.update(extra)
+        rec.update(judged=False, error_kind="core",
+                   error="validation-gate is incomplete; %s" % cg.CORE_PROBLEM)
+        return rec
     src = evidence_sources(turn, earlier, request)
     req = requested if requested is not None else requested_level()
     level, why = effective_level(req, src["risky"], floor)
@@ -1058,6 +1074,10 @@ def iter_refused(files: list):
 
 
 def replay_main(args) -> int:
+    if cg.CORE_PROBLEM is not None:
+        print("cannot judge: validation-gate is incomplete; %s (reinstall it with its vendor/ "
+              "directory)" % cg.CORE_PROBLEM, file=sys.stderr)
+        return 1
     root = os.path.expanduser(args.projects_dir)
     cutoff = time.time() - args.days * 86400
     files = [p for p in glob.glob(os.path.join(root, "*", "*.jsonl")) if os.path.getmtime(p) >= cutoff]
@@ -1111,6 +1131,11 @@ def build_report(records: list) -> dict:
     for r in judged:
         if "decisions" not in r:
             errors[r.get("error_kind") or "?"] = errors.get(r.get("error_kind") or "?", 0) + 1
+    # Turns not judged because the gate's vendored core is missing count as errors, not as
+    # "not selected".
+    core = [r for r in records if not r.get("judged") and r.get("error_kind") == "core"]
+    if core:
+        errors["core"] = len(core)
     lat = [r.get("latency_ms", 0) for r in ok]
     by_level = {}
     for lv in LEVELS:
@@ -1134,7 +1159,7 @@ def build_report(records: list) -> dict:
         agree[key] += 1
     return {
         "records": len(records), "judged": len(judged), "judged_ok": len(ok),
-        "not_selected": len(records) - len(judged), "errors": errors,
+        "not_selected": len(records) - len(judged) - len(core), "errors": errors,
         "latency_ms": {"p50": _pct(lat, 0.5), "p90": _pct(lat, 0.9), "max": max(lat) if lat else 0},
         "decisions_by_level": by_level, "claim_verdicts": verdicts,
         "standard_blocks_without_keyword": len(no_kw_blocks),

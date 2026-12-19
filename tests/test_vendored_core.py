@@ -178,6 +178,28 @@ class Shadowing(H.GateTestCase):
                                  "sys.path.remove(%r)" % (fake, fake))
         self.assertIsNotNone(problem)
 
+    def test_V_07e_a_foreign_copy_on_sys_path_never_runs(self):
+        # A missing or incomplete vendor/ must not let Python find another copy on sys.path:
+        # refusing it afterwards cannot undo what its package initializer already did.
+        fake = self._fake()
+        marker = os.path.join(self.home, "foreign-init-ran")
+        with open(os.path.join(fake, "bulletproof_core", "__init__.py"), "a", encoding="utf-8") as fh:
+            fh.write("\nopen(%r, 'w').close()\n" % marker)
+        vendor = os.path.join(self.gov, "vendor")
+        pristine = os.path.join(self.home, "vendor-pristine")
+        shutil.copytree(vendor, pristine)
+        for case in ("missing", "no __init__.py"):
+            with self.subTest(vendor=case):
+                if os.path.exists(marker):
+                    os.remove(marker)
+                shutil.rmtree(vendor, True)
+                if case != "missing":
+                    shutil.copytree(pristine, vendor)
+                    os.remove(os.path.join(vendor, "bulletproof_core", "__init__.py"))
+                problem, _ = self._probe("sys.path.insert(0, %r)" % fake)
+                self.assertIsNotNone(problem)
+                self.assertFalse(os.path.exists(marker), "the foreign bulletproof_core initializer ran")
+
     def test_V_08_a_vendored_core_missing_a_used_function_refuses(self):
         path = os.path.join(self.gov, "vendor", "bulletproof_core", "policies", "done_check.py")
         with open(path, "a", encoding="utf-8") as fh:
@@ -186,6 +208,26 @@ class Shadowing(H.GateTestCase):
         self.assertEqual(run.decision, "block")
         self.assertIn("vendored bulletproof-core could not be imported", run.out["reason"])
 
+
+
+class Symlinked(H.GateTestCase):
+    """V-09: a hook launched through a symlink finds vendor/ beside the real script."""
+
+    GOV_SUB = False
+
+    def test_V_09_a_symlinked_gate_uses_the_vendor_beside_its_real_file(self):
+        links = os.path.join(self.home, "links")
+        os.mkdir(links)
+        os.symlink(os.path.join(self.gov, H.MAIN_GATE), os.path.join(links, H.MAIN_GATE))
+        code = ("import sys, json; sys.path.insert(0, %r); import %s as g; "
+                "print(json.dumps([g.CORE_PROBLEM, getattr(g._core_dc, '__file__', None)]))"
+                % (links, H.MAIN_GATE[:-3]))
+        rc, out, err, _ = H.run_process([H.PY, "-I", "-c", code], dict(os.environ), self.home)
+        self.assertEqual(rc, 0, err)
+        problem, path = json.loads(out)
+        self.assertIsNone(problem)
+        vendor = os.path.realpath(os.path.join(self.gov, "vendor"))
+        self.assertTrue(os.path.realpath(path).startswith(vendor + os.sep), path)
 
 if __name__ == "__main__":
     unittest.main()
