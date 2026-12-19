@@ -5,7 +5,7 @@ All notable changes to this project are documented here. Versions follow
 `.claude-plugin/plugin.json` (the marketplace entry and the SBOM carry the same number,
 and `tests/test_hook_registration.py` fails if they disagree).
 
-## Unreleased
+## 0.5.0 — 2026-12-19
 
 ### Added
 - **Deterministic evidence check in the main gate, always on.** Before any judge, a final
@@ -62,6 +62,10 @@ and `tests/test_hook_registration.py` fails if they disagree).
   as a fake `Verifier unavailable — failing CLOSED (session=<id>)`. Line breaks (`\r`,
   `\n` and every other character Python splits lines on) are now written as visible
   escapes (`\r`, `\n`, `\x0b`, ...), in both log writers of the main and subagent gates.
+
+### Other
+- CI skips builds and tests for pull requests that change only docs or media; the README
+  infographic is regenerated.
 
 ## 0.4.0 — 2026-12-07
 
