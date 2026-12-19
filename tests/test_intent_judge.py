@@ -32,7 +32,7 @@ _OLD_ENV = {}
 
 def setUpModule():
     global ij, HOME, GOV
-    for name in MODS:
+    for name in list(MODS) + H.core_modules():
         if name in sys.modules:
             _SAVED[name] = sys.modules.pop(name)
     HOME = H.make_home()
@@ -54,7 +54,7 @@ def setUpModule():
 
 
 def tearDownModule():
-    for name in MODS:
+    for name in list(MODS) + H.core_modules():
         sys.modules.pop(name, None)
     sys.modules.update(_SAVED)
     if GOV in sys.path:

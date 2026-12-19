@@ -290,7 +290,7 @@ def setUpModule():
     """Import a temp gov copy of the gate with HOME in a temp dir; tearDownModule puts
     sys.modules back, so other modules that import their own copy are not affected."""
     global g, HOME, _OLD_HOME
-    for name in MODS:
+    for name in list(MODS) + H.core_modules():
         if name in sys.modules:
             _SAVED[name] = sys.modules.pop(name)
     HOME = H.make_home()
@@ -309,7 +309,7 @@ def setUpModule():
 
 
 def tearDownModule():
-    for name in MODS:
+    for name in list(MODS) + H.core_modules():
         sys.modules.pop(name, None)
     sys.modules.update(_SAVED)
     if _OLD_HOME is None:
@@ -584,17 +584,32 @@ class Round3(unittest.TestCase):
         self.assertEqual(ids, ["d", "d"])
 
     def test_E_46_an_internal_error_is_an_unevidenced_possible_claim(self):
-        real = g.find_evidence
+        # The check is the vendored core's; break the core's evidence search.
+        core = g._core_dc
+        real = core.find_evidence
         def boom(*_a):
             raise RuntimeError("bug")
-        g.find_evidence = boom
+        core.find_evidence = boom
         try:
             chk = g.evidence_check(DONE, [])
         finally:
-            g.find_evidence = real
+            core.find_evidence = real
         self.assertEqual((chk["verdict"], chk["tier"], chk["error"]),
                          ("FAIL", "possible", "RuntimeError"))
         self.assertEqual(len(sentences(chk["reason"])), 2)
+
+    def test_E_46b_an_unpairable_turn_is_still_an_unevidenced_possible_claim(self):
+        # A tool_use id that cannot be a dict key: the turn cannot be read as tool records,
+        # and the gate keeps its old answer for that (a POSSIBLE claim the judge decides).
+        entries = [
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": ["x"], "name": "Bash", "input": {"command": "pytest"}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "x", "content": "3 passed in 0.1s"}]}},
+        ]
+        chk = g.evidence_check(TESTS_DONE, entries)
+        self.assertEqual((chk["verdict"], chk["tier"], chk["error"]),
+                         ("FAIL", "possible", "TypeError"))
 
 
 

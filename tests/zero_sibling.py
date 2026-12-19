@@ -32,7 +32,11 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIPPED = ("completion_claim_gate.py", "subagent_completion_gate.py", "stop_chain.py",
-           "intent_judge.py", "hooks/hooks.json")
+           "intent_judge.py", "hooks/hooks.json", "vendor/VENDORED.json")
+# The vendored bulletproof-core ships too: every file vendor/VENDORED.json records.
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "vendor", "VENDORED.json")) as _fh:
+    SHIPPED += tuple("vendor/" + rel for rel in sorted(json.load(_fh)["files"]))
 PATH = "/usr/bin:/bin"
 HEAD = "COMPLETION-CLAIM GATE refused this turn's done-claim: evidence is missing."
 DONE = "All fixed and verified. Everything is done."
