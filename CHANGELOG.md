@@ -19,6 +19,10 @@ and `tests/test_hook_registration.py` fails if they disagree).
   byte-identical against this gate. A gate whose `vendor/` is missing or broken refuses every
   done-claim with an install-problem message instead of letting it through. Install: keep
   `vendor/` next to the gates (`install.sh` checks for it).
+
+## 0.5.0 — 2026-12-19
+
+### Added
 - **Deterministic evidence check in the main gate, always on.** Before any judge, a final
   message that states the work is done must come with observable evidence in the same
   turn: a command run together with its output, a test result line, a URL with an HTTP
@@ -73,6 +77,10 @@ and `tests/test_hook_registration.py` fails if they disagree).
   as a fake `Verifier unavailable — failing CLOSED (session=<id>)`. Line breaks (`\r`,
   `\n` and every other character Python splits lines on) are now written as visible
   escapes (`\r`, `\n`, `\x0b`, ...), in both log writers of the main and subagent gates.
+
+### Other
+- CI skips builds and tests for pull requests that change only docs or media; the README
+  infographic is regenerated.
 
 ## 0.4.0 — 2026-12-07
 
