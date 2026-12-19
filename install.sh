@@ -7,7 +7,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 MAIN="$DIR/completion_claim_gate.py"
 SUB="$DIR/subagent_completion_gate.py"
-for f in "$MAIN" "$SUB" "$DIR/stop_chain.py"; do
+for f in "$MAIN" "$SUB" "$DIR/stop_chain.py" "$DIR/vendor/VENDORED.json" \
+         "$DIR/vendor/bulletproof_core/policies/done_check.py"; do
   [ -f "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 cat <<JSON
@@ -25,8 +26,10 @@ Hook timeouts are in SECONDS; the Stop gate needs at least 90.
       "timeout": 330 }] }
   ]
 
-Keep the three .py files together: the gates import stop_chain.py (and the subagent
-gate imports completion_claim_gate.py) from their own directory.
+Keep the three .py files and the vendor/ directory together: the gates import
+stop_chain.py (and the subagent gate imports completion_claim_gate.py) from their own
+directory, and the Stop gate's done-check logic is the bulletproof-core copy in vendor/.
+Without vendor/ the Stop gate refuses every done-claim and says why.
 
 Without a judge the Stop gate still refuses done-claims that show no evidence
 (a command with its output, a test result, a URL with a status, or a file:line),

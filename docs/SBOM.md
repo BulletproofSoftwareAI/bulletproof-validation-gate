@@ -47,6 +47,19 @@ transparency about the tool's surface area:
 | `datetime`, `pathlib` | UTC timestamps; resolve and create the verdict/log directories |
 | `__future__` | `annotations` (postponed evaluation of type hints, so the 3.9 floor holds) |
 
+## Vendored first-party code
+
+The main gate's done-check logic (completion-language pre-filter, claim tiers, the
+deterministic evidence check, the judge prompt and verdict parser, the refusal texts and
+the transcript turn reader) is **bulletproof-core**, the same organisation's
+framework-neutral decision core (Apache-2.0), vendored unchanged under `vendor/`. It is
+first-party code, not a third-party dependency, and like the gates it imports only the
+standard library (`__future__`, `copy`, `enum`, `importlib`, `json`, `os`, `re`,
+`secrets`, `stat`, `typing`). `vendor/VENDORED.json` records the source commit and every
+vendored file's SHA-256; `tests/test_vendored_core.py` fails if a file differs from that
+record, and `tools/update_vendored_core.py --core <checkout>` is how the copy is
+refreshed. It appears in the CycloneDX file as a `library` component.
+
 Two optional sibling modules are not part of this package: `emit` and `gates`, imported in a
 `try` from a hardened install's `_vendor/harness/` directory. A plain plugin install ships no
 `_vendor` directory, so both imports fail and their features are off.
@@ -78,7 +91,8 @@ inspecting the imports:
 ```bash
 grep -nE '^\s*(import|from)\s' completion_claim_gate.py subagent_completion_gate.py stop_chain.py
 # Every module listed must be a Python standard-library module, except the optional
-# _vendor/harness/ modules emit and gates (see above).
+# _vendor/harness/ modules emit and gates and the vendored bulletproof_core (see above).
+python3 -m unittest tests.test_vendored_core   # vendored files match VENDORED.json
 ```
 
 If a third-party dependency is ever added, install it and regenerate a real CycloneDX

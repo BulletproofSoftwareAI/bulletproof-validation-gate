@@ -1,0 +1,16 @@
+{
+  "commit": "deb2f8ce68272b1413cec427883186b866bb64b8",
+  "files": {
+    "bulletproof_core/LICENSE": "35596ce6266a0b700a85b47545bc8c7382365a2c11477fe3deaaad149eaf3bec",
+    "bulletproof_core/__init__.py": "94f3839836e84673ace48062ab95bac25d9e4bb6a5c4b7c567b3f1f6460024ec",
+    "bulletproof_core/adapters/__init__.py": "2b25a416c3b311bd85681dfbc1315e2252b27a474d1566911de4a5b9575b7481",
+    "bulletproof_core/adapters/claude_code.py": "bb78d4200df8d723335bbcab5bac2e9ffee5359152d12572559e6fa1b6c22019",
+    "bulletproof_core/adapters/claude_code_transcript.py": "d6d239fa467ae9914adce0c9e2c1fadeab7799ac2ad5441c445b6898f146f77b",
+    "bulletproof_core/events.py": "28c58c99bbbc21da7ce41b6f8fd285995e8d3307b893dadc77da3cd5bf8f01c0",
+    "bulletproof_core/policies/__init__.py": "a185d506f66e1e440a08fb4ae4c2097f829cc487958c59cfda30b92afb766eee",
+    "bulletproof_core/policies/base.py": "60ee3c8a829ee2884ad99e748f8aae5e42d9184d987872b33347d06f6b7f63cc",
+    "bulletproof_core/policies/done_check.py": "e0791488eebdd14478aea844cd9a65b99eb62d1b494d1ca2d44552af82a66785",
+    "bulletproof_core/verdict.py": "f0a31be80b64706306079c714ea1250f7d99bfb1a98a9c6f824f45b2143c9deb"
+  },
+  "source": "https://github.com/BulletproofSoftwareAI/bulletproof-core"
+}

@@ -84,13 +84,20 @@ def make_home():
 
 
 def build_gov_dir(home, main=True, subagent=True, vendor=True):
-    """<home>/gov with copies of the gates under test and the fake _vendor."""
+    """<home>/gov with copies of the gates under test (the main gate with its vendored
+    bulletproof-core) and the fake _vendor."""
     gov = os.path.join(home, "gov")
     os.makedirs(gov, exist_ok=True)
     wanted = [(STOP_CHAIN, True), (MAIN_GATE, main), (SUB_GATE, subagent)]
     for name, keep in wanted:
         if keep:
             shutil.copyfile(os.path.join(GATES_DIR, name), os.path.join(gov, name))
+    if main:
+        # The main gate's decision logic is the vendored bulletproof-core; it ships with it.
+        core = os.path.join(gov, "vendor")
+        if not os.path.isdir(core):
+            shutil.copytree(os.path.join(GATES_DIR, "vendor"), core,
+                            ignore=shutil.ignore_patterns("__pycache__"))
     if vendor:
         harness = os.path.join(gov, "_vendor", "harness")
         os.makedirs(harness, exist_ok=True)

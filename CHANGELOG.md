@@ -8,6 +8,17 @@ and `tests/test_hook_registration.py` fails if they disagree).
 ## Unreleased
 
 ### Added
+- **The done-check's decision logic is bulletproof-core's, vendored.** The completion-language
+  pre-filter, the claim tiers, the deterministic evidence check, the judge prompt and verdict
+  parser, the refusal texts and the transcript turn reader now come from bulletproof-core's
+  `done_check` policy, copied unchanged into `vendor/bulletproof_core/` (commit and per-file
+  SHA-256 in `vendor/VENDORED.json`; `tools/update_vendored_core.py` refreshes it). The gate
+  keeps its names as re-exports, its judge backends, its config and its packaging. Behaviour is
+  unchanged: the 43-case golden corpus in bulletproof-core
+  (`tests/golden/claude_code/done_check`, recorded from this gate at e72c02c) replays
+  byte-identical against this gate. A gate whose `vendor/` is missing or broken refuses every
+  done-claim with an install-problem message instead of letting it through. Install: keep
+  `vendor/` next to the gates (`install.sh` checks for it).
 - **Deterministic evidence check in the main gate, always on.** Before any judge, a final
   message that states the work is done must come with observable evidence in the same
   turn: a command run together with its output, a test result line, a URL with an HTTP
