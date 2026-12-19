@@ -137,7 +137,12 @@ try:
     _outside = _core_module_outside_vendor()
     if _outside is not None:
         raise ImportError("%s was loaded from outside vendor/" % _outside)
-except Exception as _core_exc:  # a missing, broken or foreign core
+except BaseException as _core_exc:  # a missing, broken or foreign core
+    # BaseException, not Exception: a core that calls sys.exit() or raises another
+    # BaseException while it loads would otherwise end the hook with empty stdout or a
+    # traceback, and either one lets the claim through. Only an interrupt propagates.
+    if isinstance(_core_exc, KeyboardInterrupt):
+        raise
     _core_dc = _core_transcript = None
     CORE_PROBLEM = ("its vendored bulletproof-core could not be imported (%s)"
                     % type(_core_exc).__name__)

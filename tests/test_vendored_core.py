@@ -114,6 +114,22 @@ class FailClosed(H.GateTestCase):
         self.assertEqual(run.decision, "block")
         self.assertIn("(RuntimeError)", run.out["reason"])
 
+    def test_V_06b_a_core_that_exits_or_raises_a_base_exception_on_import_refuses(self):
+        # SystemExit (or any BaseException but KeyboardInterrupt) raised while the vendored
+        # core loads must not end the hook with empty stdout: that lets the claim through.
+        path = os.path.join(self.gov, "vendor", "bulletproof_core", "policies", "done_check.py")
+        with open(path, encoding="utf-8") as fh:
+            original = fh.read()
+        for tail, name in (("raise SystemExit(0)", "SystemExit"),
+                           ("class Odd(BaseException): pass\nraise Odd()", "Odd")):
+            with self.subTest(raised=name):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(original + "\n" + tail + "\n")
+                run = self._run(DONE)
+                self.assertEqual(run.decision, "block", run)
+                self.assertIn("vendored bulletproof-core could not be imported (%s)" % name,
+                              run.out["reason"])
+
 
 class Shadowing(H.GateTestCase):
     """V-07: only the gate's own vendor/ copy counts. Another `bulletproof_core` anywhere
