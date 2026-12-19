@@ -48,17 +48,54 @@
       ]
     }
   },
-  "components": [],
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:generic/bulletproof-core",
+      "name": "bulletproof-core",
+      "version": "0.1.0.dev0",
+      "description": "First-party decision core, vendored unchanged under vendor/ (the done-check policy and its Claude Code transcript reader). The source commit and every file's SHA-256 are in vendor/VENDORED.json.",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/BulletproofSoftwareAI/bulletproof-core"
+        }
+      ],
+      "properties": [
+        {
+          "name": "first-party",
+          "value": "true"
+        },
+        {
+          "name": "vendored-path",
+          "value": "vendor/bulletproof_core"
+        }
+      ]
+    }
+  ],
   "dependencies": [
     {
       "ref": "pkg:generic/bulletproof-validation-gate",
+      "dependsOn": [
+        "pkg:generic/bulletproof-core"
+      ]
+    },
+    {
+      "ref": "pkg:generic/bulletproof-core",
       "dependsOn": []
     }
   ],
   "properties": [
     {
       "name": "sbom:note",
-      "value": "This project has NO third-party dependencies. completion_claim_gate.py, subagent_completion_gate.py and stop_chain.py import only the Python standard library (__future__, contextlib, ctypes, datetime, errno, fcntl, hashlib, json, os, pathlib, pwd, re, secrets, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, time, unicodedata, urllib.error, urllib.parse, urllib.request), plus two optional sibling modules (emit, gates) imported in a try from a hardened install's _vendor/harness/ directory, which a plain plugin install does not ship. There is no requirements.txt, pyproject.toml, or lockfile. The 'components' array is intentionally empty because the standard library is bundled with the CPython runtime and is not a distributable dependency. Runtime dependency: the CPython interpreter (>= 3.9) plus one judge backend (a local Ollama endpoint, the claude CLI, or an opt-in API), each an external service or program, not a Python package."
+      "value": "This project has NO third-party dependencies. completion_claim_gate.py, subagent_completion_gate.py and stop_chain.py import only the Python standard library (__future__, contextlib, ctypes, datetime, errno, fcntl, hashlib, json, os, pathlib, pwd, re, secrets, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, time, unicodedata, urllib.error, urllib.parse, urllib.request), plus two optional sibling modules (emit, gates) imported in a try from a hardened install's _vendor/harness/ directory, which a plain plugin install does not ship. There is no requirements.txt, pyproject.toml, or lockfile. The one component is first-party: bulletproof-core (same organisation, Apache-2.0), vendored unchanged under vendor/ and itself standard-library only. The standard library is bundled with the CPython runtime and is not a distributable dependency. Runtime dependency: the CPython interpreter (>= 3.9) plus one judge backend (a local Ollama endpoint, the claude CLI, or an opt-in API), each an external service or program, not a Python package."
     }
   ]
 }

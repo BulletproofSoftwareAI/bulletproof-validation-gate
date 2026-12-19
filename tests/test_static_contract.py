@@ -22,6 +22,9 @@ import _harness as H  # noqa: E402
 
 NEW_MAIN = os.path.join(H.GATES_DIR, H.MAIN_GATE)
 NEW_SUB = os.path.join(H.GATES_DIR, H.SUB_GATE)
+# The done-check's decision logic: bulletproof-core, vendored (tests/test_vendored_core.py).
+CORE_VENDOR = os.path.join(H.GATES_DIR, "vendor")
+CORE_DC = os.path.join(CORE_VENDOR, "bulletproof_core", "policies", "done_check.py")
 README = os.path.join(H.REPO_DIR, "README.md")
 
 # Every helper on the budget / lock / skip path (readback section 1.1 / 1.2).
@@ -33,8 +36,9 @@ NEW_MAIN_HELPERS = (
     "_prose_envelope_code", "_libsystem", "_proc_bsdinfo", "_procargs2", "_parse_procargs2",
     "_is_claude", "_argv_has_print_flag", "_claude_ancestor_has_print_flag",
     "_scan_transcript_entrypoints", "_evaluate_json_skip", "_skip_record_landed",
-    "_record_json_skip", "_pid_argv", "_pid_is_gate", "claim_excerpt", "entry_excerpt",
+    "_record_json_skip", "_pid_argv", "_pid_is_gate",
 )
+CORE_DC_HELPERS = ("claim_excerpt", "entry_excerpt")   # moved to the core, same rule
 NEW_SUB_HELPERS = ("_log_nonblocking", "_on_watchdog", "_arm_watchdog", "_disarm_watchdog")
 
 # The whole configuration surface. Adding a knob means adding it here AND to the
@@ -243,7 +247,7 @@ class StaticContract(unittest.TestCase):
 
     def test_S_09(self):
         t = tree(NEW_MAIN)
-        self.assertEqual(ast.literal_eval(module_value(t, "COMPLETION_PATTERNS").value),
+        self.assertEqual(ast.literal_eval(module_value(tree(CORE_DC), "COMPLETION_PATTERNS").value),
                          COMPLETION_PATTERNS)
         self.assertEqual(ast.literal_eval(module_value(t, "OWN_SIGNATURES").value), OWN_SIGNATURES)
 
@@ -262,7 +266,8 @@ class StaticContract(unittest.TestCase):
             self.assertEqual(ast.get_source_segment(st, module_value(stree, name)),
                              ast.get_source_segment(mt, module_value(mtree, name)), name)
         # Both prompts fence the judged text with a per-call nonce and declare it data.
-        prompt_src = ast.get_source_segment(mt, top_def(mtree, "build_prompt"))
+        ct = read(CORE_DC)
+        prompt_src = ast.get_source_segment(ct, top_def(ast.parse(ct), "build_prompt"))
         sub_src = ast.get_source_segment(st, top_def(stree, "call_verifier"))
         for src in (prompt_src, sub_src):
             self.assertIn("secrets.token_hex(8)", src)
@@ -276,8 +281,12 @@ class StaticContract(unittest.TestCase):
     def test_S_11(self):
         allowed = {"contextlib", "errno", "fcntl", "hashlib", "json", "os", "re", "secrets",
                    "signal", "socket", "stat", "subprocess", "sys", "time", "urllib.error",
+                   "importlib.util",  # loads the vendored core from vendor/ only
                    "urllib.request", "datetime", "pathlib", "__future__", "emit", "stop_chain",
-                   "unicodedata"}  # stdlib; URL redaction judges the NFKC form (0.3.4)
+                   "unicodedata",  # stdlib; URL redaction judges the NFKC form (0.3.4)
+                   # the vendored bulletproof-core (vendor/, pinned by VENDORED.json)
+                   "bulletproof_core.adapters", "bulletproof_core.adapters.claude_code_transcript",
+                   "bulletproof_core.policies", "bulletproof_core.policies.done_check"}
         t = tree(NEW_MAIN)
         found = set()
         stack = list(t.body)
@@ -365,7 +374,8 @@ class StaticContract(unittest.TestCase):
                 self.assertNotIn("log_fn", body_calls, "_judge_lock logs while it holds the lock")
 
     def test_S_15(self):
-        for path, names in ((NEW_MAIN, NEW_MAIN_HELPERS), (NEW_SUB, NEW_SUB_HELPERS)):
+        for path, names in ((NEW_MAIN, NEW_MAIN_HELPERS), (NEW_SUB, NEW_SUB_HELPERS),
+                            (CORE_DC, CORE_DC_HELPERS)):
             t = tree(path)
             for name in names:
                 node = top_def(t, name)
