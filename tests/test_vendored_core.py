@@ -115,5 +115,61 @@ class FailClosed(H.GateTestCase):
         self.assertIn("(RuntimeError)", run.out["reason"])
 
 
+class Shadowing(H.GateTestCase):
+    """V-07: only the gate's own vendor/ copy counts. Another `bulletproof_core` anywhere
+    on sys.path, or one already imported, is never used: the gate refuses instead."""
+
+    GOV_SUB = False
+
+    def _fake(self):
+        # A working copy of the core somewhere else: as capable as the real one, but not
+        # the pinned copy, so the gate must not use it.
+        root = os.path.join(self.home, "elsewhere")
+        shutil.copytree(os.path.join(VENDOR, "bulletproof_core"),
+                        os.path.join(root, "bulletproof_core"))
+        return root
+
+    def _probe(self, setup):
+        code = ("import sys, json; %s; sys.path.insert(0, %r); import %s as g; "
+                "print(json.dumps([g.CORE_PROBLEM, getattr(g._core_dc, '__file__', None)]))"
+                % (setup, self.gov, H.MAIN_GATE[:-3]))
+        rc, out, err, _ = H.run_process([H.PY, "-I", "-c", code], dict(os.environ), self.home)
+        self.assertEqual(rc, 0, err)
+        return json.loads(out)
+
+    def test_V_07a_a_missing_vendor_never_falls_back_to_another_copy(self):
+        fake = self._fake()
+        shutil.rmtree(os.path.join(self.gov, "vendor"))
+        problem, _ = self._probe("sys.path.insert(0, %r)" % fake)
+        self.assertIsNotNone(problem)
+
+    def test_V_07b_a_namespace_vendor_never_falls_back_to_another_copy(self):
+        fake = self._fake()
+        os.remove(os.path.join(self.gov, "vendor", "bulletproof_core", "__init__.py"))
+        problem, _ = self._probe("sys.path.append(%r)" % fake)
+        self.assertIsNotNone(problem)
+
+    def test_V_07c_vendor_wins_even_when_already_on_sys_path_behind_another_copy(self):
+        fake = self._fake()
+        vendor = os.path.join(self.gov, "vendor")
+        problem, path = self._probe("sys.path[:0] = [%r, %r]" % (fake, vendor))
+        self.assertIsNone(problem)
+        self.assertTrue(os.path.realpath(path).startswith(os.path.realpath(vendor) + os.sep), path)
+
+    def test_V_07d_an_already_imported_copy_is_refused(self):
+        fake = self._fake()
+        problem, _ = self._probe("sys.path.insert(0, %r); import bulletproof_core.policies.done_check; "
+                                 "sys.path.remove(%r)" % (fake, fake))
+        self.assertIsNotNone(problem)
+
+    def test_V_08_a_vendored_core_missing_a_used_function_refuses(self):
+        path = os.path.join(self.gov, "vendor", "bulletproof_core", "policies", "done_check.py")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\ndel evidence_check\n")
+        run = self.run_main(DONE, H.free_port_url(), sid="v08", ancestry="plain")
+        self.assertEqual(run.decision, "block")
+        self.assertIn("vendored bulletproof-core could not be imported", run.out["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

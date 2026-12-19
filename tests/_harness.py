@@ -109,6 +109,13 @@ def build_gov_dir(home, main=True, subagent=True, vendor=True):
     return gov
 
 
+def core_modules():
+    """Names of the loaded bulletproof_core modules. A gate refuses a core loaded from
+    anywhere but its own vendor/, so a test module that imports its own gate copy
+    in-process swaps these out with the gate's modules and puts them back afterwards."""
+    return [n for n in sys.modules if n == "bulletproof_core" or n.startswith("bulletproof_core.")]
+
+
 def notify_path(gov):
     """Where the fake notifier sits: present on disk, used ONLY when configured."""
     return os.path.join(gov, "_vendor", "notifier.py")

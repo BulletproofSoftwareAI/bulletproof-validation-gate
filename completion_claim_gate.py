@@ -86,27 +86,58 @@ except Exception:  # pragma: no cover - defensive; telemetry is never load-beari
 # deterministic evidence check, the judge prompt and verdict parser, the refusal texts and
 # the turn reader -- is bulletproof-core's, vendored unchanged under vendor/
 # (vendor/VENDORED.json pins the source commit and every file's sha256; tools/
-# update_vendored_core.py refreshes it). Only this directory's own vendor/ is searched,
-# first. A gate whose vendored core cannot be imported refuses every message that could be
-# a done-claim (CORE_PROBLEM, see main) instead of letting it through unchecked.
+# update_vendored_core.py refreshes it). Only this directory's own vendor/ copy is used:
+# it goes first on sys.path, and every bulletproof_core module loaded must be a file
+# under vendor/ (a copy elsewhere, a namespace package or one imported earlier is
+# refused). A gate whose vendored core cannot be loaded that way refuses every message
+# that could be a done-claim (CORE_PROBLEM, see main) instead of letting it through.
 _CORE_VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
 CORE_PROBLEM = None
+
+
+def _core_module_outside_vendor():
+    """The name of a loaded bulletproof_core module that is not a file under vendor/,
+    or None."""
+    root = os.path.realpath(_CORE_VENDOR) + os.sep
+    for name, module in list(sys.modules.items()):
+        if name != "bulletproof_core" and not name.startswith("bulletproof_core."):
+            continue
+        path = getattr(module, "__file__", None)
+        if not isinstance(path, str) or not os.path.realpath(path).startswith(root):
+            return name
+    return None
+
+
 try:
-    if _CORE_VENDOR not in sys.path:
-        sys.path.insert(0, _CORE_VENDOR)
+    _outside = _core_module_outside_vendor()
+    if _outside is not None:
+        raise ImportError("%s was already loaded from outside vendor/" % _outside)
+    while _CORE_VENDOR in sys.path:
+        sys.path.remove(_CORE_VENDOR)
+    sys.path.insert(0, _CORE_VENDOR)
     from bulletproof_core.adapters import claude_code_transcript as _core_transcript
     from bulletproof_core.adapters.claude_code_transcript import (  # noqa: F401 - re-exported
-        _block_text, _entry_blocks, _entry_role, _is_turn_boundary, read_turn_entries,
-        records_from_entries)
+        BLOCK_TEXT_MAX_DEPTH, EVIDENCE_TAIL_BYTES, _block_text, _entry_blocks, _entry_role,
+        _is_turn_boundary, read_turn_entries, records_from_entries, transcript_tail)
     from bulletproof_core.policies import done_check as _core_dc
     from bulletproof_core.policies.done_check import (  # noqa: F401 - re-exported
-        CLAIM_BUDGET, COMMAND_TOOLS, COMPLETION_PATTERNS, COMPLETION_RE, EVIDENCE_KINDS,
+        CLAIM_BUDGET, CLAIM_HEAD, CLAIM_TAIL, CLAIM_WINDOW, COMMAND_TOOLS, COMPLETION_PATTERNS,
+        COMPLETION_RE, DEPLOY_CLAIM_RE, ENTRY_BUDGET, ENTRY_TAIL, EVIDENCE_KINDS,
         EVIDENCE_REFUSAL_HEAD, EVIDENCE_SCAN_BUDGET, EVIDENCE_TEXT_CAP, MESSAGE_SCAN_CAP,
-        POSSIBLE_CLAIM_RE, TESTS_CLAIM_RE, _TEST_FAIL_RE, _TEST_LOOSE_RE, _TEST_STRICT_RE,
-        _has_file_line, _has_url_status, build_prompt, claim_categories, claim_excerpt,
-        claim_tier, done_claim_spans, entry_excerpt, evidence_block_text, parse_verdict_text,
-        route)
-except Exception as _core_exc:  # a missing or broken vendored core
+        NEGATION_WINDOW, POSSIBLE_CLAIM_RE, SHORT_CLAIM_WORDS, STRICT_CLAIM_RES, TESTS_CLAIM_RE,
+        URL_STATUS_MAX_URLS, _TEST_FAIL_RE, _TEST_LOOSE_RE, _TEST_STRICT_RE, _has_file_line,
+        _has_url_status, build_prompt, claim_categories, claim_excerpt, claim_tier,
+        done_claim_spans, entry_excerpt, evidence_block_text, judge_fail_block_text,
+        parse_verdict_text, route)
+    # Everything the gate calls later through the module (so a test can patch it) must be
+    # there now: a vendored copy without one refuses here, not with a crash in main().
+    for _fn in ("evidence_check", "find_evidence"):
+        if not callable(getattr(_core_dc, _fn, None)):
+            raise ImportError("the vendored done_check has no %s" % _fn)
+    _outside = _core_module_outside_vendor()
+    if _outside is not None:
+        raise ImportError("%s was loaded from outside vendor/" % _outside)
+except Exception as _core_exc:  # a missing, broken or foreign core
     _core_dc = _core_transcript = None
     CORE_PROBLEM = ("its vendored bulletproof-core could not be imported (%s)"
                     % type(_core_exc).__name__)
@@ -2344,7 +2375,7 @@ def call_gemini_confirmer(claim: str, transcript_excerpt: str,
 
 def read_transcript_tail(transcript_path: str, max_chars: int = 8000) -> str:
     """The judge's transcript excerpt (bulletproof-core's transcript_tail)."""
-    return _core_transcript.transcript_tail(transcript_path, max_chars)
+    return transcript_tail(transcript_path, max_chars)
 
 
 # --- deterministic evidence check ------------------------------------------------
@@ -2777,7 +2808,7 @@ def main() -> None:
             f"Reason: {reason}\nSession: {session_id}\nVerdict log: {verdict_path}",
         )
         # Block the stop and force me to address the missing evidence.
-        emit_block(_core_dc.judge_fail_block_text(
+        emit_block(judge_fail_block_text(
             judge_label(backend), reason, verdict.get("missing_evidence", "(unspecified)")))
     else:
         # PASS. ERROR (including a reply whose verdict is neither PASS nor FAIL,

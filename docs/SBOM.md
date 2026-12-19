@@ -18,11 +18,12 @@ This document is the human-readable summary of the machine-readable CycloneDX SB
 
 **`bulletproof-validation-gate` has no third-party dependencies.** The tool is three
 scripts — `completion_claim_gate.py`, `subagent_completion_gate.py` and `stop_chain.py`
-— that import only the Python **standard library**. This is by design: the gates must
-run reliably inside Claude Code hooks with no `pip install` step, no virtualenv, and nothing that could drift or break a
-user's session. The `components` array in the CycloneDX file is therefore intentionally
-empty; the standard library ships with the CPython interpreter and is not a
-separately-distributed package.
+— plus the vendored first-party bulletproof-core in `vendor/` (see "Vendored first-party
+code" below), all importing only the Python **standard library**. This is by design: the
+gates must run reliably inside Claude Code hooks with no `pip install` step, no
+virtualenv, and nothing that could drift or break a user's session. The only entry in the
+CycloneDX `components` array is that first-party vendored code; the standard library
+ships with the CPython interpreter and is not a separately-distributed package.
 
 ## Standard-library modules used
 
@@ -54,8 +55,8 @@ deterministic evidence check, the judge prompt and verdict parser, the refusal t
 the transcript turn reader) is **bulletproof-core**, the same organisation's
 framework-neutral decision core (Apache-2.0), vendored unchanged under `vendor/`. It is
 first-party code, not a third-party dependency, and like the gates it imports only the
-standard library (`__future__`, `copy`, `enum`, `importlib`, `json`, `os`, `re`,
-`secrets`, `stat`, `typing`). `vendor/VENDORED.json` records the source commit and every
+standard library (`__future__`, `copy`, `enum`, `importlib`, `inspect`, `json`, `os`,
+`re`, `secrets`, `stat`, `typing`). `vendor/VENDORED.json` records the source commit and every
 vendored file's SHA-256; `tests/test_vendored_core.py` fails if a file differs from that
 record, and `tools/update_vendored_core.py --core <checkout>` is how the copy is
 refreshed. It appears in the CycloneDX file as a `library` component.

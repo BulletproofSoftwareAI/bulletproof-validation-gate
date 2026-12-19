@@ -290,7 +290,7 @@ def setUpModule():
     """Import a temp gov copy of the gate with HOME in a temp dir; tearDownModule puts
     sys.modules back, so other modules that import their own copy are not affected."""
     global g, HOME, _OLD_HOME
-    for name in MODS:
+    for name in list(MODS) + H.core_modules():
         if name in sys.modules:
             _SAVED[name] = sys.modules.pop(name)
     HOME = H.make_home()
@@ -309,7 +309,7 @@ def setUpModule():
 
 
 def tearDownModule():
-    for name in MODS:
+    for name in list(MODS) + H.core_modules():
         sys.modules.pop(name, None)
     sys.modules.update(_SAVED)
     if _OLD_HOME is None:
