@@ -200,6 +200,116 @@ class Shadowing(H.GateTestCase):
                 self.assertIsNotNone(problem)
                 self.assertFalse(os.path.exists(marker), "the foreign bulletproof_core initializer ran")
 
+    def test_V_07f_a_symlink_out_of_vendor_never_runs(self):
+        # A vendored module, a package directory, or vendor/ itself that is a symlink to code
+        # elsewhere must be refused before it executes, not after.
+        marker = os.path.join(self.home, "outside-code-ran")
+        outside = os.path.join(self.home, "outside")
+        vendor = os.path.join(self.gov, "vendor")
+        pristine = os.path.join(self.home, "vendor-pristine")
+        shutil.copytree(vendor, pristine)
+        for case in ("module", "package", "vendor"):
+            with self.subTest(link=case):
+                for path in (marker, outside):
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
+                    elif os.path.exists(path):
+                        os.remove(path)
+                if os.path.islink(vendor):
+                    os.remove(vendor)
+                shutil.rmtree(vendor, True)
+                shutil.copytree(pristine, vendor)
+                core = os.path.join(vendor, "bulletproof_core")
+                if case == "module":
+                    os.mkdir(outside)
+                    target = os.path.join(outside, "__init__.py")
+                    shutil.copy(os.path.join(core, "__init__.py"), target)
+                    os.remove(os.path.join(core, "__init__.py"))
+                    os.symlink(target, os.path.join(core, "__init__.py"))
+                elif case == "package":
+                    shutil.move(core, outside)
+                    os.symlink(outside, core)
+                    target = os.path.join(outside, "__init__.py")
+                else:
+                    shutil.move(vendor, outside)
+                    os.symlink(outside, vendor)
+                    target = os.path.join(outside, "bulletproof_core", "__init__.py")
+                with open(target, "a", encoding="utf-8") as fh:
+                    fh.write("\nopen(%r, 'w').close()\n" % marker)
+                problem, _ = self._probe("pass")
+                self.assertIsNotNone(problem)
+                self.assertFalse(os.path.exists(marker), "code outside vendor/ ran")
+        if os.path.islink(vendor):
+            os.remove(vendor)
+        shutil.rmtree(vendor, True)
+        shutil.copytree(pristine, vendor)
+
+    def test_V_07g_linked_subpackages_cached_packages_and_unreadable_trees_are_refused(self):
+        # A symlinked subpackage directory (even one pointing inside vendor/) hides what is
+        # beneath it from the scan; a bulletproof_core already loaded from vendor/ must not
+        # skip the scan of the submodules imported next; and a directory that cannot be read
+        # must fail the scan, not pass it.
+        marker = os.path.join(self.home, "outside-code-ran")
+        outside = os.path.join(self.home, "outside.py")
+        vendor = os.path.join(self.gov, "vendor")
+        pristine = os.path.join(self.home, "vendor-pristine-g")
+        shutil.copytree(vendor, pristine)
+        for case in ("linked subpackage", "cached package", "cached search path", "unreadable"):
+            with self.subTest(case=case):
+                if os.path.exists(marker):
+                    os.remove(marker)
+                shutil.rmtree(vendor, True)
+                shutil.copytree(pristine, vendor)
+                policies = os.path.join(vendor, "bulletproof_core", "policies")
+                done = os.path.join(policies, "done_check.py")
+                shutil.copy(done, outside)
+                with open(outside, "a", encoding="utf-8") as fh:
+                    fh.write("\nopen(%r, 'w').close()\n" % marker)
+                setup = "pass"
+                if case == "linked subpackage":
+                    moved = os.path.join(vendor, "policies-elsewhere")
+                    shutil.move(policies, moved)
+                    os.symlink(moved, policies)
+                    os.remove(os.path.join(moved, "done_check.py"))
+                    os.symlink(outside, os.path.join(moved, "done_check.py"))
+                elif case == "cached search path":
+                    # A package loaded from vendor/'s initializer but searching elsewhere.
+                    elsewhere = os.path.join(self.home, "elsewhere")
+                    shutil.rmtree(elsewhere, True)
+                    shutil.copytree(os.path.join(vendor, "bulletproof_core"), elsewhere)
+                    shutil.copy(outside, os.path.join(elsewhere, "policies", "done_check.py"))
+                    setup = ("import importlib.util; spec = importlib.util.spec_from_file_location("
+                             "'bulletproof_core', %r, submodule_search_locations=[%r]); "
+                             "m = importlib.util.module_from_spec(spec); "
+                             "sys.modules['bulletproof_core'] = m; spec.loader.exec_module(m)"
+                             % (os.path.join(vendor, "bulletproof_core", "__init__.py"), elsewhere))
+                elif case == "cached package":
+                    os.remove(done)
+                    os.symlink(outside, done)
+                    setup = ("sys.path.insert(0, %r); import bulletproof_core; sys.path.remove(%r)"
+                             % (vendor, vendor))
+                else:
+                    if os.geteuid() == 0:   # root reads a mode-000 directory anyway
+                        continue
+                    # A directory nothing imports: only the scan reads it, so only a scan that
+                    # fails closed refuses the otherwise intact package.
+                    unused = os.path.join(vendor, "bulletproof_core", "unused_dir")
+                    os.mkdir(unused, 0o700)
+                    os.chmod(unused, 0)
+                    os.remove(done)
+                    shutil.copy(os.path.join(pristine, "bulletproof_core", "policies",
+                                             "done_check.py"), done)
+                try:
+                    problem, _ = self._probe(setup)
+                finally:
+                    unused = os.path.join(vendor, "bulletproof_core", "unused_dir")
+                    if os.path.isdir(unused):
+                        os.chmod(unused, 0o700)
+                self.assertIsNotNone(problem)
+                self.assertFalse(os.path.exists(marker), "code outside vendor/ ran")
+        shutil.rmtree(vendor, True)
+        shutil.copytree(pristine, vendor)
+
     def test_V_08_a_vendored_core_missing_a_used_function_refuses(self):
         path = os.path.join(self.gov, "vendor", "bulletproof_core", "policies", "done_check.py")
         with open(path, "a", encoding="utf-8") as fh:
