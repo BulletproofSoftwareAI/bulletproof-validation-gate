@@ -116,14 +116,22 @@ def _vendored_path_outside(package):
     """The first path in the vendored package (the package itself, any directory or file in
     it) whose real path is not under vendor/, or None. Checked before anything is executed:
     a symlink to code elsewhere would otherwise run with the hook's permissions before the
-    after-import origin check could refuse it. vendor/ itself must not be a symlink."""
+    after-import origin check could refuse it. vendor/ itself must not be a symlink, and no
+    directory inside the package may be one (os.walk does not descend into it, so its
+    contents could not be checked). A directory that cannot be read raises: an incomplete
+    scan never counts as a clean one."""
     root = os.path.normpath(_CORE_VENDOR) + os.sep
     if not os.path.realpath(package).startswith(root):
         return package
-    for current, dirs, files in os.walk(package):
+
+    def unreadable(exc):
+        raise exc
+
+    for current, dirs, files in os.walk(package, onerror=unreadable):
         for name in dirs + files:
             path = os.path.join(current, name)
-            if not os.path.realpath(path).startswith(root):
+            if (name in dirs and os.path.islink(path)) or \
+                    not os.path.realpath(path).startswith(root):
                 return path
     return None
 
@@ -132,15 +140,17 @@ def _load_vendored_core_package():
     """Register bulletproof_core from vendor/bulletproof_core/__init__.py, with that
     directory as its only submodule search path. sys.path is never searched: a missing
     vendored package raises here before any other copy could run."""
-    if "bulletproof_core" in sys.modules:   # loaded earlier, from vendor/ (checked first)
-        return
     package = os.path.join(_CORE_VENDOR, "bulletproof_core")
     init = os.path.join(package, "__init__.py")
     if not os.path.isfile(init):
         raise ImportError("vendor/bulletproof_core/__init__.py is missing")
+    # Checked even when the package is already loaded: the submodules imported next come
+    # from this tree too.
     outside = _vendored_path_outside(package)
     if outside is not None:
         raise ImportError("%s resolves outside vendor/" % outside)
+    if "bulletproof_core" in sys.modules:   # loaded earlier, from vendor/ (checked first)
+        return
     spec = importlib.util.spec_from_file_location("bulletproof_core", init,
                                                   submodule_search_locations=[package])
     module = importlib.util.module_from_spec(spec)
