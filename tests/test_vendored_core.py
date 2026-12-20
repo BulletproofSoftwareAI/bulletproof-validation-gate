@@ -200,6 +200,50 @@ class Shadowing(H.GateTestCase):
                 self.assertIsNotNone(problem)
                 self.assertFalse(os.path.exists(marker), "the foreign bulletproof_core initializer ran")
 
+    def test_V_07f_a_symlink_out_of_vendor_never_runs(self):
+        # A vendored module, a package directory, or vendor/ itself that is a symlink to code
+        # elsewhere must be refused before it executes, not after.
+        marker = os.path.join(self.home, "outside-code-ran")
+        outside = os.path.join(self.home, "outside")
+        vendor = os.path.join(self.gov, "vendor")
+        pristine = os.path.join(self.home, "vendor-pristine")
+        shutil.copytree(vendor, pristine)
+        for case in ("module", "package", "vendor"):
+            with self.subTest(link=case):
+                for path in (marker, outside):
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
+                    elif os.path.exists(path):
+                        os.remove(path)
+                if os.path.islink(vendor):
+                    os.remove(vendor)
+                shutil.rmtree(vendor, True)
+                shutil.copytree(pristine, vendor)
+                core = os.path.join(vendor, "bulletproof_core")
+                if case == "module":
+                    os.mkdir(outside)
+                    target = os.path.join(outside, "__init__.py")
+                    shutil.copy(os.path.join(core, "__init__.py"), target)
+                    os.remove(os.path.join(core, "__init__.py"))
+                    os.symlink(target, os.path.join(core, "__init__.py"))
+                elif case == "package":
+                    shutil.move(core, outside)
+                    os.symlink(outside, core)
+                    target = os.path.join(outside, "__init__.py")
+                else:
+                    shutil.move(vendor, outside)
+                    os.symlink(outside, vendor)
+                    target = os.path.join(outside, "bulletproof_core", "__init__.py")
+                with open(target, "a", encoding="utf-8") as fh:
+                    fh.write("\nopen(%r, 'w').close()\n" % marker)
+                problem, _ = self._probe("pass")
+                self.assertIsNotNone(problem)
+                self.assertFalse(os.path.exists(marker), "code outside vendor/ ran")
+        if os.path.islink(vendor):
+            os.remove(vendor)
+        shutil.rmtree(vendor, True)
+        shutil.copytree(pristine, vendor)
+
     def test_V_08_a_vendored_core_missing_a_used_function_refuses(self):
         path = os.path.join(self.gov, "vendor", "bulletproof_core", "policies", "done_check.py")
         with open(path, "a", encoding="utf-8") as fh:

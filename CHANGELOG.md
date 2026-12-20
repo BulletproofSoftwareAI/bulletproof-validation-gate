@@ -20,6 +20,13 @@ and `tests/test_hook_registration.py` fails if they disagree).
   done-claim with an install-problem message instead of letting it through. Install: keep
   `vendor/` next to the gates (`install.sh` checks for it).
 
+### Security
+- **No code outside `vendor/` runs through a symlink.** Before the vendored core executes,
+  every path in `vendor/bulletproof_core/` (the package, its directories and files), and
+  `vendor/` itself, must resolve inside `vendor/`. A symlink pointing elsewhere refuses every
+  done-claim with the install-problem message; before this, the after-import origin check
+  caught it only once that code had already run (#22).
+
 ## 0.5.0 — 2026-12-19
 
 ### Added

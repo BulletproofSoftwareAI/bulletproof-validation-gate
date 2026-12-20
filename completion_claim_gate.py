@@ -112,6 +112,22 @@ def _core_module_outside_vendor():
     return None
 
 
+def _vendored_path_outside(package):
+    """The first path in the vendored package (the package itself, any directory or file in
+    it) whose real path is not under vendor/, or None. Checked before anything is executed:
+    a symlink to code elsewhere would otherwise run with the hook's permissions before the
+    after-import origin check could refuse it. vendor/ itself must not be a symlink."""
+    root = os.path.normpath(_CORE_VENDOR) + os.sep
+    if not os.path.realpath(package).startswith(root):
+        return package
+    for current, dirs, files in os.walk(package):
+        for name in dirs + files:
+            path = os.path.join(current, name)
+            if not os.path.realpath(path).startswith(root):
+                return path
+    return None
+
+
 def _load_vendored_core_package():
     """Register bulletproof_core from vendor/bulletproof_core/__init__.py, with that
     directory as its only submodule search path. sys.path is never searched: a missing
@@ -122,6 +138,9 @@ def _load_vendored_core_package():
     init = os.path.join(package, "__init__.py")
     if not os.path.isfile(init):
         raise ImportError("vendor/bulletproof_core/__init__.py is missing")
+    outside = _vendored_path_outside(package)
+    if outside is not None:
+        raise ImportError("%s resolves outside vendor/" % outside)
     spec = importlib.util.spec_from_file_location("bulletproof_core", init,
                                                   submodule_search_locations=[package])
     module = importlib.util.module_from_spec(spec)
