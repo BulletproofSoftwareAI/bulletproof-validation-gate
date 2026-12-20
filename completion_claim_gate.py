@@ -149,7 +149,14 @@ def _load_vendored_core_package():
     outside = _vendored_path_outside(package)
     if outside is not None:
         raise ImportError("%s resolves outside vendor/" % outside)
-    if "bulletproof_core" in sys.modules:   # loaded earlier, from vendor/ (checked first)
+    cached = sys.modules.get("bulletproof_core")
+    if cached is not None:   # loaded earlier, from vendor/ (its __file__ checked first)
+        # Its submodules are imported from its __path__: it must be the tree just scanned.
+        paths = list(getattr(cached, "__path__", None) or [])
+        if not paths or any(not isinstance(p, str) or
+                            os.path.realpath(p) != os.path.realpath(package) for p in paths):
+            raise ImportError("bulletproof_core was already loaded with a search path "
+                              "outside vendor/bulletproof_core")
         return
     spec = importlib.util.spec_from_file_location("bulletproof_core", init,
                                                   submodule_search_locations=[package])
