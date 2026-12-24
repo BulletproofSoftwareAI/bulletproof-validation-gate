@@ -6,7 +6,9 @@ This document describes how to report security vulnerabilities in the **bulletpr
 
 | Version Range | Supported |
 |---------------|-----------|
-| `0.3.x` (current) | Yes — receives security fixes |
+| `0.5.x` (current) | Yes — receives security fixes |
+| `0.4.x` | Security fixes until 2027-03-19 (90 days after 0.5.0) |
+| `0.3.x` | Security fixes until 2027-03-07 (90 days after 0.4.0) |
 | `0.2.x` | Security fixes until 2027-01-27 (90 days after 0.3.0) |
 | `0.1.x` (initial release line) | Security fixes until 2027-01-27 (90 days after 0.2.0) |
 | Any pre-release / branch builds | No — use only for testing |

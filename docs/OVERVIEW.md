@@ -59,7 +59,7 @@ prompted to *find reasons the claim is unsupported*, not to rubber-stamp it.
    report — checkable citations (file:line, command + output, URL + status) — because
    an orchestrating agent relays it without re-checking.
 
-5. **Audit.** Every invocation writes a 0600 verdict JSON file and appends a log line.
+6. **Audit.** Every invocation writes a 0600 verdict JSON file and appends a log line.
 
 ## The verdict contract
 
@@ -102,7 +102,7 @@ The verifier is asked to emit exactly one line of JSON:
 - It is **not** a linter, test runner, or CI gate — it judges the *claim*, not the code.
 - It does **not** guarantee correctness; it raises the bar for what counts as "done" by
   demanding evidence, and it is only as strict as the verifier model you point it at.
-- It is **not** a network service — it is two scripts Claude Code executes on the
+- It is **not** a network service — it is a set of scripts Claude Code executes on the
   `Stop` and `SubagentStop` events.
 
 ## Repository layout
@@ -111,13 +111,15 @@ The verifier is asked to emit exactly one line of JSON:
 |------|---------|
 | `completion_claim_gate.py` | The `Stop` hook: main-session completion claims |
 | `subagent_completion_gate.py` | The `SubagentStop` hook: subagent reports |
+| `intent_judge.py` | Log-only intent judge on `Stop`; does nothing unless `VALIDATION_GATE_INTENT=shadow` |
+| `vendor/`, `tools/` | The bulletproof-core copy the `Stop` gate imports, and the script that refreshes it (added after 0.5.0) |
 | `stop_chain.py` | Shared "whose block was it?" logic (canonical copy; vendored by sibling gates) |
 | `.claude-plugin/plugin.json`, `hooks/hooks.json` | Plugin manifest (version source) and hook registration |
 | `.claude-plugin/marketplace.json` | Single-plugin marketplace for `/plugin marketplace add` |
 | `config.example.json` | Example config file (placeholders only) |
 | `install.sh`, `settings.snippet.json` | Manual / managed-settings registration |
 | `tests/` | Hermetic unittest suite and the `test_gate.sh` smoke test |
-| `.github/workflows/` | CI (macOS unittest + smoke) and CodeQL |
+| `.github/workflows/` | CI (macOS unittest + smoke, Linux gate-alone check) and CodeQL |
 | `docs/` | This documentation set and the SBOM |
 
 ## Where to go next

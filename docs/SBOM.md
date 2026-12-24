@@ -16,9 +16,9 @@ This document is the human-readable summary of the machine-readable CycloneDX SB
 | Container base images | none (no `Dockerfile`, no compose stack) |
 | License | Apache-2.0 |
 
-**`bulletproof-validation-gate` has no third-party dependencies.** The tool is three
-scripts — `completion_claim_gate.py`, `subagent_completion_gate.py` and `stop_chain.py`
-— plus the vendored first-party bulletproof-core in `vendor/` (see "Vendored first-party
+**`bulletproof-validation-gate` has no third-party dependencies.** The tool is four
+scripts — `completion_claim_gate.py`, `subagent_completion_gate.py`, `intent_judge.py` and
+`stop_chain.py` — plus the vendored first-party bulletproof-core in `vendor/` (see "Vendored first-party
 code" below), all importing only the Python **standard library**. This is by design: the
 gates must run reliably inside Claude Code hooks with no `pip install` step, no
 virtualenv, and nothing that could drift or break a user's session. The only entry in the
@@ -43,6 +43,7 @@ transparency about the tool's surface area:
 | `unicodedata` | NFKC-normalize a judge URL before it is split for redaction and for the credential refusal (the form urllib judges) |
 | `shutil`, `tempfile` | Find the `claude` CLI on `PATH`; run it from an empty temporary directory |
 | `hashlib`, `ctypes`, `struct` | The machine-JSON skip: message hash, and macOS process-ancestry checks |
+| `argparse`, `glob` | `intent_judge.py` command line; find session transcripts to replay |
 | `sys` | Read stdin, write the hook response, exit |
 | `pwd` | Fill a missing `USER` / `LOGNAME` for the `claude` CLI judge from the password database |
 | `datetime`, `pathlib` | UTC timestamps; resolve and create the verdict/log directories |
@@ -90,7 +91,7 @@ Because there are no manifests to resolve, the SBOM is maintained by hand and ve
 inspecting the imports:
 
 ```bash
-grep -nE '^\s*(import|from)\s' completion_claim_gate.py subagent_completion_gate.py stop_chain.py
+grep -nE '^\s*(import|from)\s' completion_claim_gate.py subagent_completion_gate.py intent_judge.py stop_chain.py
 # Every module listed must be a Python standard-library module, except the optional
 # _vendor/harness/ modules emit and gates and the vendored bulletproof_core (see above).
 python3 -m unittest tests.test_vendored_core   # vendored files match VENDORED.json
