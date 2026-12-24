@@ -32,6 +32,8 @@ __all__ = ["read_turn_entries", "records_from_entries", "refused_earlier_in_chai
            "transcript_tail", "turn_evidence"]
 
 EVIDENCE_TAIL_BYTES = 8 * 1024 * 1024    # read at most this much of the transcript's end
+CUT_ENTRY_SCAN_BYTES = 64 * 1024 * 1024  # look back at most this far for a cut entry's start
+READ_CHUNK = 1024 * 1024
 ENTRY_BUDGET, ENTRY_TAIL = 1000, 400
 TAIL_ENTRIES = 40
 TAIL_MAX_CHARS = 8000
@@ -87,38 +89,94 @@ def _is_turn_boundary(entry) -> bool:
     return not text.lstrip().startswith("Stop hook feedback:")
 
 
-def _tail_lines(transcript_path) -> List[str]:
-    """The complete lines in the last EVIDENCE_TAIL_BYTES of a regular file; [] for a
-    FIFO, a device, an unreadable path or anything that is not a path. Opened
-    non-blocking, so a FIFO cannot stall the hook. Never raises."""
+def _read_at(fd: int, offset: int, size: int) -> bytes:
+    """Exactly ``size`` bytes at ``offset``; ``OSError`` when the file is shorter now."""
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks = []
+    while size > 0:
+        b = os.read(fd, size)
+        if not b:
+            raise OSError("the transcript shrank while it was read")
+        chunks.append(b)
+        size -= len(b)
+    return b"".join(chunks)
+
+
+def _cut_entry_excerpt(fd: int, start: int, end: int) -> str:
+    """Head and tail of the entry that ends at ``end`` and that the tail window, which
+    begins at ``start``, cut. Raw text: the entry is never parsed. Its first byte is
+    looked for in the CUT_ENTRY_SCAN_BYTES before the window, one chunk in memory at a
+    time; an entry that begins earlier keeps its tail only."""
+    floor = max(0, start - CUT_ENTRY_SCAN_BYTES)
+    begin = 0 if floor == 0 else None
+    hi = start
+    while hi > floor:
+        lo = max(floor, hi - READ_CHUNK)
+        newline = _read_at(fd, lo, hi - lo).rfind(b"\n")
+        if newline >= 0:
+            begin = lo + newline + 1
+            break
+        hi = lo
+    if begin is None:
+        return ("[... start of an oversized entry omitted by the gate ...]\n"
+                + _read_at(fd, end - ENTRY_TAIL, ENTRY_TAIL).decode("utf-8", errors="ignore"))
+    size = end - begin
+    if size <= ENTRY_BUDGET:
+        return _read_at(fd, begin, size).decode("utf-8", errors="ignore")
+    return (_read_at(fd, begin, ENTRY_BUDGET - ENTRY_TAIL).decode("utf-8", errors="ignore")
+            + "\n[... %d bytes omitted by the gate ...]\n" % (size - ENTRY_BUDGET)
+            + _read_at(fd, end - ENTRY_TAIL, ENTRY_TAIL).decode("utf-8", errors="ignore"))
+
+
+def _read_tail(transcript_path, max_lines: int = 0) -> Tuple[str, List[str]]:
+    """``(cut, lines)``: the complete lines in the last EVIDENCE_TAIL_BYTES of a regular
+    file, and an excerpt of the entry the window cut when fewer than ``max_lines`` lines
+    follow it (else ""). ``("", [])`` for a FIFO, a device, an unreadable path or
+    anything that is not a path. Opened non-blocking, so a FIFO cannot stall the hook.
+    Never raises."""
     if not isinstance(transcript_path, str) or not transcript_path:
-        return []
+        return "", []
     try:
         fd = os.open(transcript_path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except (OSError, ValueError):
-        return []
+        return "", []
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return []
+            return "", []
         start = max(0, st.st_size - EVIDENCE_TAIL_BYTES)
         os.lseek(fd, start, os.SEEK_SET)
         chunks, left = [], st.st_size - start
         while left > 0:
-            b = os.read(fd, min(left, 1024 * 1024))
+            b = os.read(fd, min(left, READ_CHUNK))
             if not b:
                 break
             chunks.append(b)
             left -= len(b)
-        raw = b"".join(chunks).decode("utf-8", errors="ignore")
+        raw = b"".join(chunks)
+        cut_len = 0
+        if start > 0:   # the first line was cut by the tail window
+            cut_len = raw.find(b"\n")
+            if cut_len < 0:
+                cut_len = len(raw)
+            raw = raw[cut_len + 1:]
+        lines = raw.decode("utf-8", errors="ignore").splitlines()
+        cut = ""
+        if start > 0 and len(lines) < max_lines:
+            try:
+                cut = _cut_entry_excerpt(fd, start, start + cut_len)
+            except OSError:
+                pass   # the complete lines still count
+        return cut, lines
     except OSError:
-        return []
+        return "", []
     finally:
         os.close(fd)
-    lines = raw.splitlines()
-    if start > 0 and lines:
-        lines = lines[1:]   # the first line was cut by the tail window
-    return lines
+
+
+def _tail_lines(transcript_path) -> List[str]:
+    """The complete lines in the last EVIDENCE_TAIL_BYTES; see ``_read_tail``."""
+    return _read_tail(transcript_path)[1]
 
 
 def read_turn_entries(transcript_path) -> list:
@@ -204,10 +262,12 @@ def transcript_tail(transcript_path: Any, max_chars: int = TAIL_MAX_CHARS) -> st
 
     Only the last ``EVIDENCE_TAIL_BYTES`` of a regular file are read (validation-gate
     read the whole file): the excerpt differs only when the last ``TAIL_ENTRIES`` lines
-    do not fit in that window."""
+    do not fit in that window. Then the entry the window cut is shown by its raw head and
+    tail (``_cut_entry_excerpt``), and entries before it are left out."""
     try:
-        out = []
-        for line in _tail_lines(transcript_path)[-TAIL_ENTRIES:]:
+        cut, lines = _read_tail(transcript_path, TAIL_ENTRIES)
+        out = [cut] if cut else []
+        for line in lines[-TAIL_ENTRIES:]:
             try:
                 out.append(_entry_excerpt(json.dumps(json.loads(line))))
             except Exception:
