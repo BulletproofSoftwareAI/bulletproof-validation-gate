@@ -27,6 +27,16 @@ and `tests/test_hook_registration.py` fails if they disagree).
   done-claim with the install-problem message; before this, the after-import origin check
   caught it only once that code had already run (#22).
 
+### Fixed
+- **The judge sees the head and tail of a transcript entry larger than 8 MiB.** The main gate's
+  excerpt used to drop such an entry. An entry that starts more than 64 MiB before the last
+  8 MiB of the transcript keeps its tail only. This comes with the refreshed bulletproof-core
+  copy in `vendor/` (#22).
+- **A failed refresh of the vendored core leaves the previous copy in place.**
+  `tools/update_vendored_core.py` now builds and verifies the complete file set and
+  `vendor/VENDORED.json` beside `vendor/`, then swaps the directory. A failure while copying,
+  verifying or swapping keeps the previous copy (#22).
+
 ## 0.5.0 — 2026-12-19
 
 ### Added

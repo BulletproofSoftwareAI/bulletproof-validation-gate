@@ -91,7 +91,7 @@ def to_core_event(payload: dict, hook_event: str) -> CoreEvent:
 
     ``hook_event`` decides the kind. Fields read: ``session_id``,
     ``tool_use_id``, ``agent_id``; for PreToolUse and PostToolUse
-    ``tool_name`` and ``tool_input`` (both required), plus ``tool_response``
+    ``tool_name`` (required) and ``tool_input``, plus ``tool_response``
     as ``result`` on PostToolUse; for Stop and SubagentStop
     ``last_assistant_message`` as ``claim``; for Stop also ``transcript_path``,
     whose current turn becomes ``evidence`` (``claude_code_transcript``; an
@@ -100,9 +100,13 @@ def to_core_event(payload: dict, hook_event: str) -> CoreEvent:
     The three ids are lenient, because no guard reads them and a bad id must
     not stop a guard from seeing the call: an int becomes its decimal
     string, and any other non-string becomes None (``""`` for
-    ``session_id``, which is also what an absent one gives). Any other
-    malformed input, including ``tool_name`` and ``tool_input``, raises
-    ``SchemaError``.
+    ``session_id``, which is also what an absent one gives). A missing, null
+    or otherwise empty ``tool_input`` is an empty input (``{}``), as every
+    governance guard reads it (``payload.get("tool_input") or {}``): a schema
+    error passes the call, which would turn the destructive-action guard's
+    refusal of a destructive tool name into a pass. Any other malformed input,
+    including ``tool_name`` and a non-empty ``tool_input`` that is not an
+    object, raises ``SchemaError``.
     """
     kind = _hook_kind(hook_event)
     if not isinstance(payload, dict):
@@ -115,7 +119,7 @@ def to_core_event(payload: dict, hook_event: str) -> CoreEvent:
         if "tool_name" not in payload:
             raise SchemaError("payload is missing keys: tool_name")
         name = _require_str(payload["tool_name"], "tool_name")
-        tool_input = _require_dict(payload.get("tool_input"), "tool_input")
+        tool_input = _require_dict(payload.get("tool_input") or {}, "tool_input")
         tool = ToolRef(name=name, category=category_for(name), input=_copy_json(tool_input))
         if kind == EventKind.POST_TOOL:
             result = _copy_json(payload.get("tool_response"))
@@ -177,10 +181,12 @@ def to_native_payload(event: CoreEvent, hook_event: str) -> dict:
 def render(verdict: Verdict, hook_event: str) -> Tuple[str, int]:
     """Render ``verdict`` as Claude Code hook output: ``(stdout, exit_code)``.
 
-    - allow: ``("", 0)``.
+    - allow: ``("", 0)``; with a ``notice``, ``{"systemMessage": <notice>}``
+      (a line for the person at the terminal, no decision).
     - deny or ask: ``hookSpecificOutput`` with ``hookEventName``,
       ``permissionDecision`` and ``permissionDecisionReason``, in that order,
-      except on ``Stop`` and ``SubagentStop``.
+      then ``systemMessage`` when ``notice`` is set, except on ``Stop`` and
+      ``SubagentStop``.
     - every verdict but allow on ``Stop`` or ``SubagentStop``:
       ``{"decision": "block", "reason": <reason>}``, the Stop-hook block that
       keeps the agent working. At a stop only allow lets the agent stop: a
@@ -200,7 +206,9 @@ def render(verdict: Verdict, hook_event: str) -> Tuple[str, int]:
         raise ValueError("unknown hook event %r" % (hook_event,))
     decision = verdict.decision
     if decision == Decision.ALLOW:
-        return "", 0
+        if verdict.notice is None:
+            return "", 0
+        return _dumps({"systemMessage": verdict.notice}) + "\n", 0
     if hook_event in _STOP_HOOKS:
         reason = verdict.reason
         out = {"decision": "block", "reason": reason if isinstance(reason, str) and reason else STOP_BLOCK_REASON}
@@ -212,6 +220,8 @@ def render(verdict: Verdict, hook_event: str) -> Tuple[str, int]:
                 "permissionDecisionReason": verdict.reason,
             }
         }
+        if verdict.notice is not None:
+            out["systemMessage"] = verdict.notice
     elif decision == Decision.MODIFY:
         if verdict.updated_input is None:
             raise ValueError("a modify verdict needs updated_input")

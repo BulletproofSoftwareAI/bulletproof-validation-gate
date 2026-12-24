@@ -778,6 +778,27 @@ class LongClaim(JudgeCase):
             self.assertIn("TRANSCRIPT-TAIL", out, module)
             self.assertLess(len(out), 1200, module)
 
+    def test_J_73_head_and_tail_of_an_oversized_transcript_entry_are_kept(self):
+        # One entry larger than the 8 MiB the vendored core reads from the transcript's end.
+        import tempfile  # noqa: PLC0415
+        big = {"type": "user", "message": {"role": "user", "content":
+               "OVERSIZED-HEAD " + "p" * (9 * 1024 * 1024) + " OVERSIZED-TAIL"}}
+        last = {"type": "assistant", "message": {"role": "assistant", "content": "LAST-ENTRY"}}
+        fd, path = tempfile.mkstemp(dir=self.home, suffix=".jsonl")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(big) + "\n" + json.dumps(last) + "\n")
+        for module in ("completion_claim_gate", "subagent_completion_gate"):
+            with self.subTest(module=module):
+                body = "print(g.read_transcript_tail(%r))" % path
+                rc, out, err, _ = H.run_process(
+                    [H.PY, "-s", "-c", self.gate_code(module, body)],
+                    {"HOME": self.home, "PATH": "/usr/bin:/bin"}, self.home)
+                self.assertEqual(rc, 0, err[-400:])
+                self.assertIn("OVERSIZED-HEAD", out)
+                self.assertIn("OVERSIZED-TAIL", out)
+                self.assertIn("LAST-ENTRY", out)
+                self.assertLess(len(out), 1400)
+
 
 class EnvIUserFill(JudgeCase):
     """The real CLI finds no login without USER (VERDICT-4): `env -i HOME PATH claude auth

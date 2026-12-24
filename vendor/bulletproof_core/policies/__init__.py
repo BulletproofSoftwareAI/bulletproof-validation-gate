@@ -2,7 +2,12 @@
 
 ``get_policy`` looks a policy up by name; ``policy_names()`` lists every
 name registered now (it reads the live registry), then the built-in policies
-(``done_check``), each imported on its first lookup. ``register`` adds a policy
+(``done_check``, ``self_kill_guard``, ``secret_output_guard``,
+``credential_write_guard``, ``destructive_action_guard``,
+``session_collision_guard``,
+``policy_engine``, ``approval_gate``, ``install_gate_guard``), each imported on its first lookup. (``outbound_surface``
+in this package is a classification module the policies share, not a policy.)
+``register`` adds a policy
 after ``validate_policy`` accepts it, the same check the core's ``decide``
 runs (cached) before it uses a policy; ``unregister`` removes one. Every
 registration goes through ``register``, so ``get_policy`` returns only
@@ -14,13 +19,14 @@ hook write the registry directly, so the measured process never loads
 from __future__ import annotations
 
 from ..events import EventKind
-from .base import Policy, PolicyContext
+from .base import HostEnv, Policy, PolicyContext, declares_fail_closed
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Any, Callable, Dict, Tuple
 
-__all__ = ["MalformedPolicy", "Policy", "PolicyContext", "get_policy", "policy_names", "register",
+__all__ = ["BUILTIN_FAIL_CLOSED", "HostEnv", "MalformedPolicy", "Policy", "PolicyContext",
+           "PolicyLoadError", "declares_fail_closed", "get_policy", "policy_names", "register",
            "unregister", "validate_policy"]
 
 _POLICIES: Dict[str, Policy] = {}
@@ -28,14 +34,36 @@ _POLICIES: Dict[str, Policy] = {}
 # Policies that ship with the core: name -> module under ``bulletproof_core.policies``
 # holding it as ``POLICY``. Each is imported on its first lookup, so a hook that runs
 # one policy never pays for another's imports.
-_BUILTINS: Dict[str, str] = {"done_check": "done_check"}
+_BUILTINS: Dict[str, str] = {"done_check": "done_check", "self_kill_guard": "self_kill_guard",
+                           "secret_output_guard": "secret_output_guard",
+                           "credential_write_guard": "credential_write_guard",
+                           "destructive_action_guard": "destructive_action_guard",
+                           "session_collision_guard": "session_collision_guard",
+                           "policy_engine": "policy_engine",
+                           "approval_gate": "approval_gate",
+                           "install_gate_guard": "install_gate_guard"}
+
+
+# The built-in policies that declare ``fail_closed``, known without importing them: a hook
+# that cannot load one blocks instead of passing.
+BUILTIN_FAIL_CLOSED = frozenset({"install_gate_guard"})
+
+
+
+class PolicyLoadError(RuntimeError):
+    """A built-in policy's module could not be imported, or holds no ``POLICY``. Never a
+    ``KeyError``, so a broken policy is not mistaken for an unknown name."""
 
 
 def _load_builtin(name: str) -> None:
     import importlib
 
-    module = importlib.import_module("." + _BUILTINS[name], __name__)
-    _POLICIES.setdefault(name, module.POLICY)
+    try:
+        policy = importlib.import_module("." + _BUILTINS[name], __name__).POLICY
+    except Exception as exc:
+        raise PolicyLoadError("built-in policy %r could not be loaded (%s)"
+                              % (name, type(exc).__name__)) from exc
+    _POLICIES.setdefault(name, policy)
 
 
 def policy_names() -> Tuple[str, ...]:
@@ -55,10 +83,13 @@ class MalformedPolicy(ValueError):
 
 
 def type_name(value: Any) -> str:
-    """The name of ``value``'s type, or ``<exception>`` when even that cannot be read."""
+    """The name of ``value``'s type, or ``<exception>`` when even that cannot be read.
+
+    Read through ``type``'s own slot, so a metaclass cannot run code here, and returned
+    only when it is an exact ``str`` (a subclass could run code when tested or formatted)."""
     try:
-        name = type(value).__name__
-        if isinstance(name, str) and name:
+        name = type.__dict__["__name__"].__get__(type(value))
+        if type(name) is str and len(name):
             return name
     except Exception:
         pass
