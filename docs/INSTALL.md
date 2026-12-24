@@ -1,6 +1,6 @@
 # Install
 
-`bulletproof-validation-gate` is three standard-library Python scripts wired into
+`bulletproof-validation-gate` is a set of standard-library Python scripts wired into
 Claude Code as a `Stop` hook and a `SubagentStop` hook. There is **nothing to
 `pip install`**. The only runtime requirement is a judge backend: a local
 [Ollama](https://ollama.com) serving a verifier model, or the Claude Code CLI logged in
@@ -73,7 +73,9 @@ Add the printed `"Stop"` and `"SubagentStop"` arrays to the `"hooks"` section of
 `~/.claude/settings.json` (or your `managed-settings.json`).
 [`settings.snippet.json`](../settings.snippet.json) has the same structure with a
 placeholder path. Keep `completion_claim_gate.py`, `subagent_completion_gate.py` and
-`stop_chain.py` in one directory: they import each other from there.
+`stop_chain.py` in one directory: they import each other from there. On `main` (after
+0.5.0) keep the `vendor/` directory next to them too: without it the `Stop` gate refuses
+every done-claim.
 
 > **Timeouts are seconds.** Claude Code's hook `timeout` is in seconds
 > ([hooks reference](https://code.claude.com/docs/en/hooks), "Common fields"). The

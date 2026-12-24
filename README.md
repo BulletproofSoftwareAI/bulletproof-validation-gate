@@ -531,18 +531,18 @@ SHA-256 pin in `tests/test_static_contract.py`, note it in the CHANGELOG, then r
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
 the Bulletproof tools as one Docker Compose stack.
-[Bulletproof suite v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
-released 2026-11-28, records:
+[Bulletproof suite v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7)
+records:
 
-- **Pinned release.** `components.lock` pins this repo at tag `validation-gate--v0.3.12`, commit
-  `b2a0d3902461c820dc8ab0605061b89bb29f61a2`, for the `workspace` image.
+- **Pinned release.** `components.lock` pins this repo at tag `validation-gate--v0.5.0`, commit
+  `934dec175fae10d7de80e7285d4adfecdf8655d8`, for the `workspace` image.
 - **What goes into the image.** `build/components/validation-gate.files` lists the paths copied in:
-  the plugin as Claude Code loads it (`hooks/` and the three gate scripts), `install.sh`,
+  the plugin as Claude Code loads it (`hooks/`, the three gate scripts and `stop_chain.py`), `install.sh`,
   `config.example.json`, `settings.snippet.json`, this README, the changelog, `SECURITY.md`,
   the licence files and the documents in `docs/`. `tests/`, `media/`, `docs/media/` and
   `.github/` are left out.
 - **How it is installed there.** In the workspace container, `bp-claude-plugins` installs
-  the six suite plugins from the image's own `bulletproof` marketplace, with no network,
+  the seven suite plugins from the image's own `bulletproof` marketplace, with no network,
   `conductor-kernel` first because conductor-dev depends on it. The managed settings
   allow no other marketplace (`strictKnownMarketplaces`).
 - **Judge there.** At each start of the terminal and of each terminal session,
