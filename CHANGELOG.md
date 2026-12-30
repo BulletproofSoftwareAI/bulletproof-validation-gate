@@ -7,6 +7,10 @@ and `tests/test_hook_registration.py` fails if they disagree).
 
 ## Unreleased
 
+### Changed
+
+- **New overview picture, briefing and slide deck.** They describe 0.5.0 (before: 0.3.12). The video is still the one for 0.3.12.
+
 ### Added
 - **The done-check's decision logic is bulletproof-core's, vendored.** The completion-language
   pre-filter, the claim tiers, the deterministic evidence check, the judge prompt and verdict
