@@ -531,7 +531,7 @@ SHA-256 pin in `tests/test_static_contract.py`, note it in the CHANGELOG, then r
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
 the Bulletproof tools as one Docker Compose stack.
-[Bulletproof suite v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7)
+[Bulletproof suite v1.1.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.1.0)
 records:
 
 - **Pinned release.** `components.lock` pins this repo at tag `validation-gate--v0.5.0`, commit
@@ -543,8 +543,9 @@ records:
   `.github/` are left out.
 - **How it is installed there.** In the workspace container, `bp-claude-plugins` installs
   the seven suite plugins from the image's own `bulletproof` marketplace, with no network,
-  `conductor-kernel` first because conductor-dev depends on it. The managed settings
-  allow no other marketplace (`strictKnownMarketplaces`).
+  `conductor-kernel` first because conductor-dev depends on it. The managed settings allow only the
+  image's two local marketplaces (`strictKnownMarketplaces`): `bulletproof`, and
+  `bulletproof-policy`, which supplies the managed `recheck` plugin.
 - **Judge there.** At each start of the terminal and of each terminal session,
   `bp-claude-seed` merges a seed into `/data/claude/validation-gate/config.json`: `OLLAMA_URL`
   `http://ollama-relay:8180/api/generate` (the stack's relay to the user's own Ollama),
@@ -553,7 +554,7 @@ records:
   `OLLAMA_VERIFIER_MODEL` from their own Ollama's models on the setup page. With no model
   picked, `VALIDATION_GATE_JUDGE` is `claude-cli`, so the judge is `claude -p` on the
   terminal user's own sign-in. A value the user sets by hand for either of those two keys
-  is never changed.
+  is kept, unless it equals the value the seed wrote last.
 
 The install steps above are for using validation-gate on its own, outside the suite.
 
